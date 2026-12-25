@@ -1,0 +1,125 @@
+const consentText='Subscribe to the Skydance mailing list for news and event updates.';
+const headers={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Content-Security-Policy':"default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",'Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
+class HttpError extends Error{constructor(status,message){super(message);this.status=status}}
+const fail=(status,message)=>{throw new HttpError(status,message)};
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+const query=async(env,sql,...args)=>(await env.DB.prepare(sql).bind(...args).all()).results;
+const first=(env,sql,...args)=>env.DB.prepare(sql).bind(...args).first();
+const run=(env,sql,...args)=>env.DB.prepare(sql).bind(...args).run();
+function field(v,label,max,required=false){if(v==null)v='';if(typeof v!=='string')fail(400,'Invalid '+label+'.');v=v.trim();if((required&&!v)||v.length>max)fail(400,'Please enter a valid '+label+'.');return v}
+function email(v){const s=field(v,'email',254,true).toLowerCase();if(!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(s))fail(400,'Enter a valid email address.');return s}
+function sameOrigin(req,url){if(req.headers.get('Origin')!==url.origin||req.headers.get('Sec-Fetch-Site')==='cross-site')fail(403,'Invalid request origin.')}
+async function body(req,url){sameOrigin(req,url);if(!req.headers.get('Content-Type')?.startsWith('application/json'))fail(415,'Expected JSON.');if(Number(req.headers.get('Content-Length'))>16000)fail(413,'Request too large.');const s=await req.text();if(s.length>16000)fail(413,'Request too large.');try{const b=JSON.parse(s);if(!b||typeof b!=='object'||Array.isArray(b))throw Error();return b}catch{fail(400,'Invalid request.')}}
+function id(v){if(!Number.isSafeInteger(v)||v<1)fail(400,'Invalid item.');return v}
+function eventValues(b){const date=field(b.date,'date',10,true);if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)fail(400,'Invalid date.');const t=field(b.tickets_url,'ticket link',2000);if(t){let u;try{u=new URL(t)}catch{fail(400,'Enter a valid ticket link.')}if(!['https:','http:'].includes(u.protocol)||u.username||u.password)fail(400,'Invalid ticket link.')}return [date,field(b.title,'event name',150,true),field(b.venue,'venue',150,true),field(b.location,'location',150),field(b.time,'time',80),t,field(b.notes,'details',500)]}
+function today(){const a=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());return ['year','month','day'].map(t=>a.find(p=>p.type===t).value).join('-')}
+async function getSetting(env,key){return (await first(env,'SELECT value FROM settings WHERE key=?',key))?.value||null}
+async function heroVideo(env){const key=await getSetting(env,'hero_video');return key==='none'?null:(key||'header.mp4')}
+async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
+const decode64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),c=>c.charCodeAt(0));
+const parse64=s=>JSON.parse(new TextDecoder().decode(decode64(s)));
+async function authorize(req,env){
+  if(!env.ACCESS_TEAM_DOMAIN||!env.ACCESS_AUD)return false;
+  try{
+    const issuer=env.ACCESS_TEAM_DOMAIN.replace(/\/$/,'');
+    if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(issuer))return false;
+    const token=req.headers.get('Cf-Access-Jwt-Assertion');
+    if(!token||token.length>20000)return false;
+    const [h,p,s,...rest]=token.split('.');
+    if(rest.length||!s)return false;
+    const header=parse64(h),claims=parse64(p),now=Date.now()/1000;
+    if(header.alg!=='RS256'||claims.iss!==issuer||!(Array.isArray(claims.aud)?claims.aud:[claims.aud]).includes(env.ACCESS_AUD)||!Number.isFinite(claims.exp)||claims.exp<=now||(claims.nbf!=null&&(!Number.isFinite(claims.nbf)||claims.nbf>now))||typeof claims.email!=='string'||!claims.email)return false;
+    if(env.ADMIN_EMAIL&&claims.email.toLowerCase()!==env.ADMIN_EMAIL.toLowerCase())return false;
+    const r=await fetch(issuer+'/cdn-cgi/access/certs',{signal:AbortSignal.timeout(8000),cf:{cacheTtl:300,cacheEverything:true}});
+    if(!r.ok)return false;
+    const {keys}=await r.json();
+    const jwk=keys.find(k=>k.kid===header.kid&&k.kty==='RSA');
+    if(!jwk)return false;
+    const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+    return crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,decode64(s),new TextEncoder().encode(h+'.'+p));
+  }catch{return false;}
+}
+async function verifyTurnstile(req,env,url,b,action){
+  if(!env.TURNSTILE_SECRET_KEY||!env.TURNSTILE_SITE_KEY)fail(503,'Verification is not available right now.');
+  const token=field(b.turnstile_token,'verification token',2048,true);
+  const details={secret:env.TURNSTILE_SECRET_KEY,response:token};
+  const ip=req.headers.get('CF-Connecting-IP');if(ip)details.remoteip=ip;
+  let result;try{
+    const r=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(details),signal:AbortSignal.timeout(8000)});
+    if(!r.ok)throw Error();
+    result=await r.json();
+  }catch{fail(503,'Verification is temporarily unavailable. Please try again.');}
+  if(!result.success||result.hostname!==url.hostname||result.action!==action)fail(400,'Verification failed. Please try again.');
+}
+async function page(req,env,path){
+ const response=await env.ASSETS.fetch(new Request(new URL(path,req.url),{method:req.method==='HEAD'?'HEAD':'GET'}));
+ const out=new Response(response.body,response);
+ out.headers.set('Cache-Control',path==='/admin.html'?'no-store':'no-cache');
+ return out;
+}
+function turnstileConfigured(env){return Boolean(env.TURNSTILE_SITE_KEY&&env.TURNSTILE_SECRET_KEY)}
+function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&&turnstileConfigured(env))}
+async function content(env){return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,'SELECT * FROM events WHERE date>=? ORDER BY date,id',today()),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env)})}
+async function sendMessageCopy(env,name,address,message){
+ if(!copyConfigured(env))return 'Email copies are not available yet.';
+ // Restrict email delivery frequency, while still saving contact enquiries in the inbox.
+ const recipient=await first(env,"SELECT COUNT(*) AS count FROM messages WHERE email=? AND received_at>=datetime('now','-1 hour')",address);
+ const total=await first(env,"SELECT COUNT(*) AS count FROM messages WHERE received_at>=datetime('now','-1 hour')");
+ if(Number(recipient?.count)>3||Number(total?.count)>60)return 'Your message was saved, but the copy limit has been reached. Please try again later.';
+ try {
+  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to:[address],subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'}),signal:AbortSignal.timeout(8000)});
+  if(!r.ok)return 'Your message was saved, but the email copy could not be sent.';
+  return 'Your copy has been accepted for email delivery.';
+ }catch{return 'Your message was saved, but the email copy could not be sent.'}
+}
+async function contact(req,env,url){
+ const b=await body(req,url);if(b.website)return json({message:'Thank you for getting in touch.'});
+ const name=field(b.name,'name',120,true),address=email(b.email),message=field(b.message,'message',4000),consent=b.consent===true,copy=b.copy===true;
+ if(copy&&!message)fail(400,'Enter a message to receive an email copy.');
+ if(!message&&!consent)fail(400,'Enter a message or select the mailing list checkbox.');
+ await verifyTurnstile(req,env,url,b,'contact');
+ const statements=[];
+ if(message)statements.push(env.DB.prepare('INSERT INTO messages(name,email,message) VALUES(?,?,?)').bind(name,address,message));
+ if(consent)statements.push(env.DB.prepare('INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING').bind(address,name,consentText));
+ await env.DB.batch(statements);
+ let result=message&&consent?'Your message has been received, and your mailing list request has been saved.':message?'Thank you — your message has been received.':'Thank you — your mailing list request has been saved.';
+ if(copy)result+=' '+await sendMessageCopy(env,name,address,message);
+ return json({message:result})
+}
+async function upload(req,env,url,video){sameOrigin(req,url);const max=video?30*1024*1024:8*1024*1024;if(Number(req.headers.get('Content-Length'))>max+50000)fail(413,'File is too large.');const form=await req.formData(),file=form.get('file');if(!(file instanceof File)||!file.size||file.size>max)fail(400,'Please choose a valid file within the upload limit.');const types=video?{'video/mp4':'mp4','video/webm':'webm'}:{'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};if(!types[file.type])fail(400,'Unsupported file type.');const caption=video?'':field(form.get('caption'),'caption',250);const key=(video?'video-':'photo-')+crypto.randomUUID()+'.'+types[file.type];await env.BUCKET.put(key,file.stream(),{httpMetadata:{contentType:file.type}});try{if(video){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video',key);if(old&&old!=='none')await env.BUCKET.delete(old).catch(()=>{})}else await run(env,'INSERT INTO gallery(object_key,caption) VALUES(?,?)',key,caption)}catch(err){await env.BUCKET.delete(key).catch(()=>{});throw err}return json({ok:true})}
+async function bundledMedia(req,env){
+ const asset=await env.ASSETS.fetch(new Request(new URL('/header.mp4',req.url)));
+ if(!asset.ok)fail(404,'Video not found.');
+ // Guarantee HTTP byte-range delivery even if the asset binding does not honour Range.
+ const bytes=new Uint8Array(await asset.arrayBuffer()),size=bytes.length;
+ let start=0,end=size-1,status=200;
+ const range=req.headers.get('Range');
+ if(range){
+  const m=/^bytes=(\d*)-(\d*)$/.exec(range);
+  if(!m||(!m[1]&&!m[2]))return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size}});
+  if(m[1]){start=Number(m[1]);end=m[2]?Math.min(Number(m[2]),size-1):size-1}
+  else{const n=Number(m[2]);start=Math.max(0,size-n)}
+  if(start>=size||start>end||!Number.isSafeInteger(start)||!Number.isSafeInteger(end))return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size}});
+  status=206;
+ }
+ const h=new Headers({'Content-Type':'video/mp4','Content-Length':String(end-start+1),'Accept-Ranges':'bytes','Cache-Control':'public, max-age=3600'});
+ if(status===206)h.set('Content-Range','bytes '+start+'-'+end+'/'+size);
+ return new Response(req.method==='HEAD'?null:bytes.subarray(start,end+1),{status,headers:h});
+}
+async function media(req,env,key){if(key==='header.mp4'){if(await heroVideo(env)!==key)fail(404,'Not found.');return bundledMedia(req,env)}if(!/^(photo|video)-[0-9a-f-]{36}\.(jpg|png|gif|webp|mp4|webm)$/.test(key))fail(404,'Not found.');if(key.startsWith('photo-')){if(!await first(env,'SELECT id FROM gallery WHERE object_key=?',key))fail(404,'Not found.')}else if(await getSetting(env,'hero_video')!==key)fail(404,'Not found.');const obj=await env.BUCKET.get(key,req.headers.has('Range')?{range:req.headers}:{});if(!obj)fail(404,'Not found.');const h=new Headers();obj.writeHttpMetadata(h);h.set('ETag',obj.httpEtag);h.set('Accept-Ranges','bytes');h.set('Cache-Control','public, max-age=3600');let status=200;if(obj.range&&req.headers.has('Range')){const {offset,length}=obj.range;if(Number.isFinite(offset)&&Number.isFinite(length)){h.set('Content-Range','bytes '+offset+'-'+(offset+length-1)+'/'+obj.size);h.set('Content-Length',String(length));status=206}}if(status===200)h.set('Content-Length',String(obj.size));return new Response(req.method==='HEAD'?null:obj.body,{status,headers:h})}
+function csvCell(v){let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
+async function admin(req,env,url,path){if(!await authorize(req,env)){if(path==='/admin')return new Response('Admin access is restricted. <a href="/">Return home</a>',{status:403,headers:{'Content-Type':'text/html; charset=utf-8'}});return json({error:'Admin access is restricted.'},403)}
+ if(path==='/admin')return page(req,env,'/admin.html');
+ const route=path.slice('/admin/api/'.length),m=req.method;
+ if(route==='overview'&&m==='GET')return json({events:await query(env,'SELECT * FROM events ORDER BY date,id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env)});
+ if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
+ if((route==='gallery'||route==='video')&&m==='POST')return upload(req,env,url,route==='video');
+ if(!['POST','PUT','DELETE'].includes(m))fail(405,'Method not allowed.');
+ const b=await body(req,url);
+ if(route==='events'){if(m==='POST')await run(env,'INSERT INTO events(date,title,venue,location,time,tickets_url,notes) VALUES(?,?,?,?,?,?,?)',...eventValues(b));else if(m==='PUT')await run(env,'UPDATE events SET date=?,title=?,venue=?,location=?,time=?,tickets_url=?,notes=? WHERE id=?',...eventValues(b),id(b.id));else await run(env,'DELETE FROM events WHERE id=?',id(b.id))}
+ else if(route==='gallery'){if(m==='PUT')await run(env,'UPDATE gallery SET caption=? WHERE id=?',field(b.caption,'caption',250),id(b.id));else if(m==='DELETE'){const item=await first(env,'SELECT object_key FROM gallery WHERE id=?',id(b.id));if(item){await run(env,'DELETE FROM gallery WHERE id=?',b.id);await env.BUCKET.delete(item.object_key)}}else fail(405,'Method not allowed.')}
+ else if(route==='video'&&m==='DELETE'){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video','none');if(old&&old!=='none')await env.BUCKET.delete(old)}
+ else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
+ else if(route==='messages'&&m==='DELETE')await run(env,'DELETE FROM messages WHERE id=?',id(b.id));else fail(404,'Not found.');return json({ok:true})}
+async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return page(req,env,'/privacy.html');if(['/style.css','/main.js','/admin.js'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}
+export default{async fetch(req,env){let response;try{response=await route(req,env)}catch(err){if(!(err instanceof HttpError))console.error('Request failed:',err.message);response=json({error:err instanceof HttpError?err.message:'Service temporarily unavailable. Please try again.'},err.status||503)}const out=new Response(response.body,response);for(const [k,v] of Object.entries(headers))out.headers.set(k,v);return out}};

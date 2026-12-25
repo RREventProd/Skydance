@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#211333">
+  <meta name="description" content="Skydance events, gallery and mailing list.">
+  <title>Skydance</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/main.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#events">Skip to content</a>
+  <header class="site-header">
+    <div class="nav wrap">
+      <a class="logo" href="#top" aria-label="Skydance home">skydance<span>.</span></a>
+      <nav aria-label="Main navigation">
+        <a href="#events">Events</a>
+        <a href="#gallery">Gallery</a>
+        <a href="#contact">Contact</a>
+      </nav>
+    </div>
+  </header>
+  <main id="top">
+    <section class="hero" aria-label="Skydance introduction">
+      <video id="hero-video" autoplay muted loop playsinline preload="metadata" hidden></video>
+      <div class="hero-content wrap">
+        <h1>skydance<span>.</span></h1>
+      </div>
+    </section>
+    <section id="events" class="wrap section">
+      <div class="section-title">
+        <h2>Upcoming events</h2>
+      </div>
+      <div id="events-list" class="content-list" aria-live="polite"><p class="empty">Loading upcoming events…</p></div>
+    </section>
+    <section id="gallery" class="gallery-section">
+      <div class="wrap section">
+        <div class="section-title"><h2>Gallery</h2></div>
+        <div id="gallery-list" class="gallery-grid" aria-live="polite"><p class="empty">Loading gallery…</p></div>
+      </div>
+    </section>
+    <section id="contact" class="wrap section contact">
+      <div class="contact-intro">
+        <h2>Get in touch</h2>
+        <p>Send us a message or join our mailing list to hear about upcoming events.</p>
+      </div>
+      <form id="contact-form">
+        <label>Full name<input name="name" autocomplete="name" maxlength="120" required></label>
+        <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <label>Message <small>(optional)</small><textarea name="message" rows="5" maxlength="4000"></textarea></label>
+        <label class="check"><input type="checkbox" name="copy" disabled aria-describedby="copy-note"><span>Email me a copy of my message.</span></label>
+        <p id="copy-note" class="fine copy-note">Email copies are not available yet.</p>
+        <label class="check"><input type="checkbox" name="consent"><span>Subscribe to the Skydance mailing list for news and event updates.</span></label>
+        <p class="fine">We use your details to respond to your message, send a copy if requested, or send updates if you opt in. <a href="/privacy">Privacy information</a>.</p>
+        <div class="trap" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>
+        <div id="contact-verification" hidden aria-label="Spam verification"></div>
+        <button class="button" type="submit">Submit</button>
+        <p id="form-status" class="status" role="status"></p>
+      </form>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <p>© <span id="year">2026</span> Skydance</p>
+      <a class="privacy-button" href="/privacy">Privacy</a>
+    </div>
+  </footer>
+  <dialog id="lightbox"><button type="button" aria-label="Close image">×</button><img alt=""><p></p></dialog>
+</body>
+</html>
