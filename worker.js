@@ -90,7 +90,10 @@ async function page(req,env,path){
 function turnstileConfigured(env){return Boolean(env.TURNSTILE_SITE_KEY&&env.TURNSTILE_SECRET_KEY)}
 function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&&turnstileConfigured(env))}
 const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id)";
-async function content(env){return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',today()),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env)})}
+async function content(env){
+ const date=today();
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env)})
+}
 async function sendMessageCopy(env,name,address,message){
  if(!copyConfigured(env))return 'Email copies are not available yet.';
  // Restrict email delivery frequency, while still saving contact enquiries in the inbox.

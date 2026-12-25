@@ -140,9 +140,9 @@ dialog p { margin: 8px 0 0 }
 .check:has(input:disabled) { color: var(--muted) }
 
 /* Event artwork is shown in its original proportions so poster text is not cropped. */
-.event.has-poster { grid-template-columns: 104px minmax(110px, 160px) minmax(0, 1fr) auto }
+.event.has-poster { grid-template-columns: 104px minmax(130px, 195px) minmax(0, 1fr) auto }
 .event-poster { display: block; border: 0; padding: 0; background: transparent; justify-self: start }
-.event-poster img { display: block; width: 100%; max-height: 210px; object-fit: contain }
+.event-poster img { display: block; width: 100%; max-height: 255px; object-fit: contain }
 .event-poster:hover img { outline: 2px solid var(--orange); outline-offset: 4px }
 .poster-preview { display: flex; align-items: center; gap: 15px }
 .poster-preview img { width: 100px; max-height: 134px; object-fit: contain }
@@ -154,8 +154,23 @@ dialog p { margin: 8px 0 0 }
 dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; width: 100%; background: var(--purple-deep) }
 @media(max-width:800px){
  .event.has-poster { grid-template-columns: 72px minmax(0,1fr); align-items: start }
- .event.has-poster .event-poster { grid-column: 2; max-width: 220px }
+ .event.has-poster .event-poster { grid-column: 2; max-width: 250px }
  .event.has-poster .event-details { grid-column: 2 }
  .event.has-poster .date { grid-row: 1 / 3 }
  .event.has-poster .button { grid-column: 2 }
 }
+
+
+.past-events { margin-top: 56px }
+.past-events .section-title { margin-bottom: 22px }
+.event-poster { width: 100%; min-width: 0 }
+.event-poster img { object-position: center }
+.past-events-more { margin-top: 18px }
+.past-events-more summary { display: list-item; width: fit-content; max-width: 100%; color: var(--orange); font-weight: 600; cursor: pointer; padding: 10px 0 }
+.past-events-more summary:hover { color: var(--text) }
+.past-events-more summary:focus-visible { outline: 2px solid var(--orange); outline-offset: 4px }
+.past-events-more summary .archive-hide, .past-events-more[open] summary .archive-show { display: none }
+.past-events-more[open] summary .archive-hide { display: inline }
+.past-events-more[open] summary { margin-bottom: 12px }
+.event-details { min-width: 0; overflow-wrap: anywhere }
+@media(max-width:800px) { .past-events { margin-top: 40px } }

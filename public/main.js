@@ -17,7 +17,30 @@ function mediaTile(key,caption){
  if(isVideo){preview.muted=true;preview.playsInline=true;preview.preload='metadata'}else{preview.alt=caption||'Skydance gallery image';preview.loading='lazy'}
  b.append(preview);if(isVideo)b.append(el('span','Play video','play-label'));if(caption)b.append(el('span',caption,'media-caption'));b.onclick=()=>showMedia(src,caption,isVideo);return b
 }
-async function load(){const ev=$('#events-list'),ga=$('#gallery-list');try{const d=await request('/api/content');ev.replaceChildren();if(!d.events.length)empty(ev,'No upcoming events are currently listed.');for(const item of d.events){const box=el('article','','event'),date=el('div','','date'),dt=new Date(item.date+'T12:00:00');date.append(el('strong',String(dt.getDate()).padStart(2,'0')),el('span',dt.toLocaleDateString('en-GB',{month:'short',year:'numeric'})));const info=el('div','','event-details');info.append(el('h3',item.title),el('p',[item.venue,item.location,item.time].filter(Boolean).join(' · ')));if(item.notes)info.append(el('p',item.notes));box.append(date);if(item.poster_key){box.classList.add('has-poster');const poster=el('button','','event-poster'),im=el('img');poster.type='button';im.src='/media/'+item.poster_key;im.alt='Poster for '+item.title;im.loading='lazy';poster.setAttribute('aria-label','View poster for '+item.title);poster.append(im);poster.onclick=()=>showMedia(im.src,item.title);box.append(poster)}box.append(info);if(item.tickets_url){const a=el('a','Tickets','button');a.href=item.tickets_url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}ev.append(box)}ga.replaceChildren();if(!d.gallery.length)empty(ga,'Photos and videos coming soon.');for(const media of d.gallery)ga.append(mediaTile(media.object_key,media.caption));copyAvailable=d.copyAvailable===true;updateCopy();prepareVerification(d.turnstileSiteKey);if(d.video){const v=$('#hero-video');v.src='/media/'+d.video;v.addEventListener('loadeddata',()=>v.closest('.hero').classList.add('has-video'),{once:true});v.defaultMuted=true;v.muted=true;v.addEventListener('volumechange',()=>{if(!v.muted)v.muted=true});v.hidden=false;if(matchMedia('(prefers-reduced-motion: reduce)').matches){v.autoplay=false;v.pause()}else v.play().catch(()=>{})}}catch(e){empty(ev,'Events are temporarily unavailable. Please check back later.');empty(ga,'Gallery is temporarily unavailable. Please check back later.')}}
+function eventCard(item,past=false){
+ const box=el('article','','event'),date=el('div','','date'),dt=new Date(item.date+'T12:00:00');date.append(el('strong',String(dt.getDate()).padStart(2,'0')),el('span',dt.toLocaleDateString('en-GB',{month:'short',year:'numeric'})));const info=el('div','','event-details');info.append(el('h3',item.title),el('p',[item.venue,item.location,item.time].filter(Boolean).join(' · ')));if(item.notes)info.append(el('p',item.notes));box.append(date);if(item.poster_key){box.classList.add('has-poster');const poster=el('button','','event-poster'),im=el('img');poster.type='button';im.src='/media/'+item.poster_key;im.alt='Poster for '+item.title;im.loading='lazy';poster.setAttribute('aria-label','View poster for '+item.title);poster.append(im);poster.onclick=()=>showMedia(im.src,item.title);box.append(poster)}box.append(info);if(!past&&item.tickets_url){const a=el('a','Tickets','button');a.href=item.tickets_url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}
+ return box
+}
+function renderEvents(events,pastEvents){
+ const upcoming=$('#events-list'),recent=$('#past-events-list'),older=$('#older-events-list'),archive=$('#past-events-more');
+ upcoming.replaceChildren(...events.map(item=>eventCard(item)));
+ if(!events.length)empty(upcoming,'No upcoming events are currently listed.');
+ recent.replaceChildren(...pastEvents.slice(0,2).map(item=>eventCard(item,true)));
+ if(!pastEvents.length)empty(recent,'No past events are currently listed.');
+ older.replaceChildren();
+ archive.hidden=pastEvents.length<=2;
+ archive.open=false;
+ // Build the remaining archive only when expanded.
+ archive.ontoggle=()=>{
+  if(archive.open&&!older.childElementCount)older.replaceChildren(...pastEvents.slice(2).map(item=>eventCard(item,true)))
+ };
+}
+async function load(){
+ const ev=$('#events-list'),past=$('#past-events-list'),ga=$('#gallery-list');
+ try{
+  const d=await request('/api/content');
+  renderEvents(d.events,d.pastEvents||[]);
+  ga.replaceChildren();if(!d.gallery.length)empty(ga,'Photos and videos coming soon.');for(const media of d.gallery)ga.append(mediaTile(media.object_key,media.caption));copyAvailable=d.copyAvailable===true;updateCopy();prepareVerification(d.turnstileSiteKey);if(d.video){const v=$('#hero-video');v.src='/media/'+d.video;v.addEventListener('loadeddata',()=>v.closest('.hero').classList.add('has-video'),{once:true});v.defaultMuted=true;v.muted=true;v.addEventListener('volumechange',()=>{if(!v.muted)v.muted=true});v.hidden=false;if(matchMedia('(prefers-reduced-motion: reduce)').matches){v.autoplay=false;v.pause()}else v.play().catch(()=>{})}}catch(e){empty(past,'Past events are temporarily unavailable. Please check back later.');$('#past-events-more').hidden=true;empty(ev,'Events are temporarily unavailable. Please check back later.');empty(ga,'Gallery is temporarily unavailable. Please check back later.')}}
 $('#lightbox button').onclick=()=>$('#lightbox').close();
 $('#lightbox').addEventListener('close',()=>{const v=$('#lightbox video');v.pause();v.removeAttribute('src');v.load()});
 let copyAvailable=false,verificationToken='',verificationWidget=null,verificationState='loading';
