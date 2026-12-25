@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "skydance-website",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "0f83ac5e-4220-40e8-9dde-b90f1b5f1af4",
       "migrations_dir": "migrations"
     }
   ],
