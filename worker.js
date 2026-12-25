@@ -18,26 +18,56 @@ async function heroVideo(env){const key=await getSetting(env,'hero_video');retur
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
 const decode64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),c=>c.charCodeAt(0));
 const parse64=s=>JSON.parse(new TextDecoder().decode(decode64(s)));
+// Every candidate token must pass signature, issuer, audience, time and email checks.
+function accessCookie(req){
+ const cookies=req.headers.get('Cookie')||'';
+ const match=cookies.split(';').map(v=>v.trim()).find(v=>v.startsWith('CF_Authorization='));
+ if(!match)return '';
+ try{return decodeURIComponent(match.slice('CF_Authorization='.length))}catch{return ''}
+}
 async function authorize(req,env){
-  if(!env.ACCESS_TEAM_DOMAIN||!env.ACCESS_AUD)return false;
+ const issuer=String(env.ACCESS_TEAM_DOMAIN||'').trim().replace(/\/$/,'');
+ const aud=String(env.ACCESS_AUD||'').trim();
+ const allowedEmail=String(env.ADMIN_EMAIL||'').trim().toLowerCase();
+ if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(issuer)||!aud)return {ok:false,code:'A01'};
+ const candidates=[...new Set([req.headers.get('Cf-Access-Jwt-Assertion')||'',accessCookie(req)].filter(Boolean))];
+ if(!candidates.length)return {ok:false,code:'A02'};
+ let reason='A03';
+ const checked=[];
+ for(const token of candidates){
+  if(token.length>20000){reason='A03';continue}
   try{
-    const issuer=env.ACCESS_TEAM_DOMAIN.replace(/\/$/,'');
-    if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(issuer))return false;
-    const token=req.headers.get('Cf-Access-Jwt-Assertion');
-    if(!token||token.length>20000)return false;
-    const [h,p,s,...rest]=token.split('.');
-    if(rest.length||!s)return false;
-    const header=parse64(h),claims=parse64(p),now=Date.now()/1000;
-    if(header.alg!=='RS256'||claims.iss!==issuer||!(Array.isArray(claims.aud)?claims.aud:[claims.aud]).includes(env.ACCESS_AUD)||!Number.isFinite(claims.exp)||claims.exp<=now||(claims.nbf!=null&&(!Number.isFinite(claims.nbf)||claims.nbf>now))||typeof claims.email!=='string'||!claims.email)return false;
-    if(env.ADMIN_EMAIL&&claims.email.toLowerCase()!==env.ADMIN_EMAIL.toLowerCase())return false;
-    const r=await fetch(issuer+'/cdn-cgi/access/certs',{signal:AbortSignal.timeout(8000),cf:{cacheTtl:300,cacheEverything:true}});
-    if(!r.ok)return false;
-    const {keys}=await r.json();
-    const jwk=keys.find(k=>k.kid===header.kid&&k.kty==='RSA');
-    if(!jwk)return false;
-    const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
-    return crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,decode64(s),new TextEncoder().encode(h+'.'+p));
-  }catch{return false;}
+   const parts=token.split('.');
+   if(parts.length!==3||parts.some(p=>!p||!/^[A-Za-z0-9_-]+$/.test(p))){reason='A03';continue}
+   const [h,p,sig]=parts,header=parse64(h),claims=parse64(p),now=Math.floor(Date.now()/1000);
+   if(header.alg!=='RS256'||typeof header.kid!=='string'||!header.kid){reason='A03';continue}
+   if(claims.iss!==issuer){reason='A04';continue}
+   if(!(Array.isArray(claims.aud)?claims.aud:[claims.aud]).includes(aud)){reason='A05';continue}
+   if(!Number.isFinite(claims.exp)||claims.exp<=now||(claims.nbf!=null&&(!Number.isFinite(claims.nbf)||claims.nbf>now))){reason='A06';continue}
+   if(claims.type!=null&&claims.type!=='app'){reason='A05';continue}
+   if(typeof claims.email!=='string'||!claims.email.trim()||(allowedEmail&&claims.email.trim().toLowerCase()!==allowedEmail)){reason='A07';continue}
+   checked.push({h,p,sig,kid:header.kid})
+  }catch{reason='A03'}
+ }
+ if(!checked.length)return {ok:false,code:reason};
+ let keys;
+ try{
+  const r=await fetch(issuer+'/cdn-cgi/access/certs',{signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+  if(!r.ok)return {ok:false,code:'A08'};
+  const jwks=await r.json();
+  if(!Array.isArray(jwks.keys))return {ok:false,code:'A08'};
+  keys=jwks.keys;
+ }catch{return {ok:false,code:'A08'}}
+ for(const candidate of checked){
+  const jwk=keys.find(k=>k.kid===candidate.kid&&k.kty==='RSA');
+  if(!jwk){reason='A09';continue}
+  try{
+   const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+   if(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,decode64(candidate.sig),new TextEncoder().encode(candidate.h+'.'+candidate.p)))return {ok:true}
+   reason='A10'
+  }catch{reason='A10'}
+ }
+ return {ok:false,code:reason}
 }
 async function verifyTurnstile(req,env,url,b,action){
   if(!env.TURNSTILE_SECRET_KEY||!env.TURNSTILE_SITE_KEY)fail(503,'Verification is not available right now.');
@@ -108,7 +138,13 @@ async function bundledMedia(req,env){
 }
 async function media(req,env,key){if(key==='header.mp4'){if(await heroVideo(env)!==key)fail(404,'Not found.');return bundledMedia(req,env)}if(!/^(photo|video)-[0-9a-f-]{36}\.(jpg|png|gif|webp|mp4|webm)$/.test(key))fail(404,'Not found.');if(key.startsWith('photo-')){if(!await first(env,'SELECT id FROM gallery WHERE object_key=?',key))fail(404,'Not found.')}else if(await getSetting(env,'hero_video')!==key)fail(404,'Not found.');const obj=await env.BUCKET.get(key,req.headers.has('Range')?{range:req.headers}:{});if(!obj)fail(404,'Not found.');const h=new Headers();obj.writeHttpMetadata(h);h.set('ETag',obj.httpEtag);h.set('Accept-Ranges','bytes');h.set('Cache-Control','public, max-age=3600');let status=200;if(obj.range&&req.headers.has('Range')){const {offset,length}=obj.range;if(Number.isFinite(offset)&&Number.isFinite(length)){h.set('Content-Range','bytes '+offset+'-'+(offset+length-1)+'/'+obj.size);h.set('Content-Length',String(length));status=206}}if(status===200)h.set('Content-Length',String(obj.size));return new Response(req.method==='HEAD'?null:obj.body,{status,headers:h})}
 function csvCell(v){let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
-async function admin(req,env,url,path){if(!await authorize(req,env)){if(path==='/admin')return new Response('Admin access is restricted. <a href="/">Return home</a>',{status:403,headers:{'Content-Type':'text/html; charset=utf-8'}});return json({error:'Admin access is restricted.'},403)}
+async function admin(req,env,url,path){
+ const auth=await authorize(req,env);
+ if(!auth.ok){
+  console.warn('Admin authentication failed: '+auth.code);
+  if(path==='/admin')return new Response('Admin access is restricted. Reference: '+auth.code+'. <a href="/">Return home</a>',{status:403,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Vary':'Cookie'}});
+  return json({error:'Admin access is restricted. Reference: '+auth.code+'.'},403)
+ }
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
  if(route==='overview'&&m==='GET')return json({events:await query(env,'SELECT * FROM events ORDER BY date,id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env)});
