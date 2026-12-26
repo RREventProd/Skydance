@@ -218,3 +218,29 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 @media(max-width:370px) {
  .logo { width: 106px }
 }
+
+/* Preserve paragraph line breaks and keep long policy links within the page. */
+.privacy p, .privacy li { white-space: pre-line; overflow-wrap: anywhere }
+.privacy ul { color: var(--muted); padding-left: 25px }
+.privacy li + li { margin-top: 6px }
+#privacy-form textarea { line-height: 1.55; min-height: 320px }
+
+/* The two hero-only layers share the original WebP, clipped at the transparent gap. */
+.hero-logo { container-type: inline-size; aspect-ratio: 1280 / 590; overflow: visible }
+.hero h1.hero-logo { overflow: visible }
+.hero-logo-part { position: absolute; left: 0; width: 100%; filter: drop-shadow(0 .243902cqw .97561cqw #0006); pointer-events: none }
+.hero-logo-wordmark { top: 0; height: 81.355932% }
+.hero-logo-tagline { top: 81.355932%; height: 18.644068% }
+.hero-logo-clip { position: absolute; inset: 0; overflow: hidden }
+.hero-logo-part img { position: absolute; left: 0; width: 100%; height: auto; max-width: none; filter: none }
+.hero-logo-wordmark img { top: -91.666667% }
+.hero-logo-tagline img { top: -836.363636% }
+.crop-preview { isolation: isolate }
+.crop-preview.has-video::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, #1e0c30bc, #1e0c3033 50%, transparent 82%); pointer-events: none }
+.preview-logo { position: absolute; width: 56.944444%; left: 50%; bottom: 8.169935%; transform: translateX(-50%); z-index: 1 }
+.mobile-preview .preview-logo { width: 89.743590%; bottom: 8.050847% }
+.logo-effect-form { max-width: 620px; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 26px }
+.effect-color input { width: 90px; height: 44px; padding: 3px; cursor: pointer }
+.logo-effect-form .effect-range { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center }
+.effect-range output { color: var(--orange); font-variant-numeric: tabular-nums }
+.logo-effect-form input[type=range] { grid-column: 1 / -1; appearance: auto; width: 100%; padding: 0; border: 0; background: transparent; accent-color: var(--orange-strong); cursor: pointer }

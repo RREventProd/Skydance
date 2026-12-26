@@ -10,6 +10,30 @@ function render(){for(const id of ['events-records','gallery-records','subscribe
 async function load(){data=await api('overview');render();renderCrop()}
 const cropForm=$('#crop-form'),cropPreview=$('#crop-preview-video'),cropStatus=$('#crop-status');
 const defaultCrop={x:50,y:50,zoom:100};
+const defaultLogoEffect={mode:'shadow',target:'both',color:'#000000',blur:8,opacity:40};
+function applyLogoEffect(logo,setting){
+ const v={...defaultLogoEffect,...setting};
+ if(!['none','shadow','glow'].includes(v.mode)||!['wordmark','tagline','both'].includes(v.target)||typeof v.color!=='string'||!/^#[0-9a-f]{6}$/i.test(v.color)||!Number.isFinite(v.blur)||!Number.isFinite(v.opacity))return;
+ const rgb=[1,3,5].map(i=>parseInt(v.color.slice(i,i+2),16));
+ const alpha=Math.max(0,Math.min(100,v.opacity))/100,blur=Math.max(0,Math.min(40,v.blur))/8.2;
+ const filter=v.mode==='none'?'none':'drop-shadow(0 '+(v.mode==='shadow'?'0.243902cqw':'0')+' '+blur+'cqw rgba('+rgb.join(',')+','+alpha+'))';
+ for(const part of ['wordmark','tagline'])logo.querySelector('.hero-logo-'+part).style.filter=(v.target==='both'||v.target===part)?filter:'none';
+}
+
+const effectForm=$('#logo-effect-form'),effectStatus=$('#logo-effect-status'),previewLogo=$('#crop-preview-logo');
+function readEffect(){return {mode:effectForm.elements.mode.value,target:effectForm.elements.target.value,color:effectForm.elements.color.value,blur:Number(effectForm.elements.blur.value),opacity:Number(effectForm.elements.opacity.value)}}
+function previewEffect(){const v=readEffect();applyLogoEffect(previewLogo,v);$('#logo-blur-value').textContent=v.blur;$('#logo-opacity-value').textContent=v.opacity+'%'}
+function effectMessage(text,error=false){effectStatus.textContent=text;effectStatus.classList.toggle('error',error)}
+function writeEffect(value){const v={...defaultLogoEffect,...value};for(const k of Object.keys(defaultLogoEffect))effectForm.elements[k].value=v[k];previewEffect()}
+effectForm.addEventListener('input',()=>{previewEffect();effectMessage('Unsaved logo effect changes.')});
+$('#logo-effect-reset').onclick=()=>{writeEffect(defaultLogoEffect);effectMessage('Effect reset. Save to apply it to the website.')};
+effectForm.onsubmit=async ev=>{
+ ev.preventDefault();const button=effectForm.querySelector('button.button');button.disabled=true;
+ try{const effect=readEffect();await api('logo-effect','PUT',effect);data.logoEffect=effect;effectMessage('Logo effect saved.');msg('Hero logo effect saved.')}
+ catch(err){effectMessage(err.message,true)}
+ finally{button.disabled=false}
+};
+
 let previewKey=null,previewShouldPlay=!matchMedia('(prefers-reduced-motion: reduce)').matches;
 function readCrop(){return Object.fromEntries(['x','y','zoom'].map(k=>[k,Number(cropForm.elements[k].value)]))}
 function cropMessage(text,error=false){cropStatus.textContent=text;cropStatus.classList.toggle('error',error)}
@@ -29,7 +53,12 @@ function updatePreview(){
  else cropPreview.pause()
 }
 function renderCrop(){
- $('#header-crop').hidden=!data.video;
+ $('#header-crop').hidden=false;
+ cropForm.hidden=!data.video;
+ cropPreview.hidden=!data.video;
+ $('#crop-preview-play').hidden=!data.video;
+ $('#crop-preview').classList.toggle('has-video',!!data.video);
+ writeEffect(data.logoEffect);effectMessage('');
  if(!data.video){cropPreview.pause();cropPreview.removeAttribute('src');cropPreview.load();previewKey=null;return}
  writeCrop(data.videoCrop);cropMessage('');updatePreview()
 }
@@ -49,7 +78,24 @@ cropForm.onsubmit=async ev=>{
  finally{button.disabled=false}
 };
 
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b});updatePreview()});
+const privacyForm=$('#privacy-form'),privacyStatus=$('#privacy-status'),privacyButton=privacyForm.querySelector('button.button');
+let privacyLoaded=false;
+function privacyMessage(text,error=false){privacyStatus.textContent=text;privacyStatus.classList.toggle('error',error)}
+async function loadPrivacy(){
+ if(privacyLoaded)return;
+ privacyMessage('Loading privacy policy…');privacyButton.disabled=true;
+ try{const p=await api('privacy');privacyForm.elements.title.value=p.title;privacyForm.elements.body.value=p.body;privacyLoaded=true;privacyButton.disabled=false;privacyMessage('')}
+ catch(err){privacyMessage(err.message,true)}
+}
+privacyForm.addEventListener('input',()=>{if(privacyLoaded)privacyMessage('Unsaved changes.')});
+privacyForm.onsubmit=async ev=>{
+ ev.preventDefault();if(!privacyLoaded)return;
+ privacyButton.disabled=true;
+ try{await api('privacy','PUT',{title:privacyForm.elements.title.value,body:privacyForm.elements.body.value});privacyMessage('Privacy policy saved and published.');msg('Privacy policy updated.')}
+ catch(err){privacyMessage(err.message,true)}
+ finally{privacyButton.disabled=false}
+};
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b});updatePreview();if(b.dataset.tab==='privacy-policy')loadPrivacy()});
 function showPoster(key){const p=$('#event-poster-preview');p.hidden=!key;if(key)p.querySelector('img').src='/media/'+key;else p.querySelector('img').removeAttribute('src')}
 function resetEvent(){$('#event-form').reset();$('#event-form').elements.id.value='';$('#cancel-event').hidden=true;showPoster(null)}
 $('#cancel-event').onclick=resetEvent;

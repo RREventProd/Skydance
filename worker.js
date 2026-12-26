@@ -9,13 +9,66 @@ const run=(env,sql,...args)=>env.DB.prepare(sql).bind(...args).run();
 function field(v,label,max,required=false){if(v==null)v='';if(typeof v!=='string')fail(400,'Invalid '+label+'.');v=v.trim();if((required&&!v)||v.length>max)fail(400,'Please enter a valid '+label+'.');return v}
 function email(v){const s=field(v,'email',254,true).toLowerCase();if(!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(s))fail(400,'Enter a valid email address.');return s}
 function sameOrigin(req,url){if(req.headers.get('Origin')!==url.origin||req.headers.get('Sec-Fetch-Site')==='cross-site')fail(403,'Invalid request origin.')}
-async function body(req,url){sameOrigin(req,url);if(!req.headers.get('Content-Type')?.startsWith('application/json'))fail(415,'Expected JSON.');if(Number(req.headers.get('Content-Length'))>16000)fail(413,'Request too large.');const s=await req.text();if(s.length>16000)fail(413,'Request too large.');try{const b=JSON.parse(s);if(!b||typeof b!=='object'||Array.isArray(b))throw Error();return b}catch{fail(400,'Invalid request.')}}
+async function body(req,url,limit=16000){sameOrigin(req,url);if(!req.headers.get('Content-Type')?.startsWith('application/json'))fail(415,'Expected JSON.');if(Number(req.headers.get('Content-Length'))>limit)fail(413,'Request too large.');const s=await req.text();if(s.length>limit)fail(413,'Request too large.');try{const b=JSON.parse(s);if(!b||typeof b!=='object'||Array.isArray(b))throw Error();return b}catch{fail(400,'Invalid request.')}}
 function id(v){if(!Number.isSafeInteger(v)||v<1)fail(400,'Invalid item.');return v}
 function eventValues(b){const date=field(b.date,'date',10,true);if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)fail(400,'Invalid date.');const t=field(b.tickets_url,'ticket link',2000);if(t){let u;try{u=new URL(t)}catch{fail(400,'Enter a valid ticket link.')}if(!['https:','http:'].includes(u.protocol)||u.username||u.password)fail(400,'Invalid ticket link.')}return [date,field(b.title,'event name',150,true),field(b.venue,'venue',150,true),field(b.location,'location',150),field(b.time,'time',80),t,field(b.notes,'details',500)]}
 function today(){const a=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());return ['year','month','day'].map(t=>a.find(p=>p.type===t).value).join('-')}
 async function getSetting(env,key){return (await first(env,'SELECT value FROM settings WHERE key=?',key))?.value||null}
 async function heroVideo(env){const key=await getSetting(env,'hero_video');return key==='none'?null:(key||'header.mp4')}
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
+
+const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit the contact form, your name, email and message are stored for Skydance to respond. If you request an email copy and email delivery is available, your message and email address will be shared with the email delivery provider to send your copy. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Subscription is optional.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
+async function privacyPolicy(env){
+ const saved=await getSetting(env,'privacy_policy');
+ if(saved){try{const p=JSON.parse(saved);if(typeof p.title==='string'&&p.title.trim()&&typeof p.body==='string'&&p.body.trim())return {title:p.title,body:p.body}}catch{}}
+ return {...DEFAULT_PRIVACY}
+}
+function escapeHTML(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function policyLinks(text){
+ // Allow ordinary web links and same-site root-relative links; never raw HTML or other URL schemes.
+ const pattern=/\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+ let html='',offset=0;
+ for(const match of text.matchAll(pattern)){
+  const [whole,label,href]=match;
+  html+=escapeHTML(text.slice(offset,match.index));
+  let safe=false;
+  try{const u=new URL(href,'https://skydance.example');safe=(/^https?:\/\//i.test(href)&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password)||(/^\/(?![\/\\])/.test(href)&&u.origin==='https://skydance.example')}catch{}
+  html+=safe?'<a href="'+escapeHTML(href)+'">'+escapeHTML(label)+'</a>':escapeHTML(whole);
+  offset=match.index+whole.length
+ }
+ return html+escapeHTML(text.slice(offset))
+}
+function renderPolicy(policy){
+ let html='<h1>'+escapeHTML(policy.title)+'</h1>',paragraph=[],bullets=[];
+ const flush=()=>{if(paragraph.length){html+='<p>'+policyLinks(paragraph.join('\n'))+'</p>';paragraph=[]}if(bullets.length){html+='<ul>'+bullets.map(t=>'<li>'+policyLinks(t)+'</li>').join('')+'</ul>';bullets=[]}};
+ for(const line of policy.body.replace(/\r\n?/g,'\n').split('\n')){
+  const text=line.trim();
+  if(!text){flush();continue}
+  if(/^#{1,3}\s/.test(text)){flush();html+='<h2>'+policyLinks(text.replace(/^#{1,3}\s+/,''))+'</h2>';continue}
+  if(/^[-*]\s/.test(text)){if(paragraph.length)flush();bullets.push(text.replace(/^[-*]\s+/,''));continue}
+  if(bullets.length)flush();paragraph.push(text)
+ }
+ flush();return html
+}
+async function privacyPage(req,env){
+ const source=await page(req,env,'/privacy.html');
+ if(!source.ok)return source;
+ const h=new Headers(source.headers);h.set('Cache-Control','no-store');
+ for(const name of ['Content-Length','ETag','Last-Modified','Content-Encoding'])h.delete(name);
+ if(req.method==='HEAD')return new Response(null,{status:source.status,headers:h});
+ const template=await source.text(),policy=await privacyPolicy(env);
+ const marker=/<!-- PRIVACY_CONTENT_START -->[\s\S]*?<!-- PRIVACY_CONTENT_END -->/;
+ if(!marker.test(template))fail(503,'Privacy policy is temporarily unavailable.');
+ return new Response(template.replace(marker,()=>renderPolicy(policy)),{status:source.status,headers:h})
+}
+
+const DEFAULT_LOGO_EFFECT={mode:'shadow',target:'both',color:'#000000',blur:8,opacity:40};
+function validLogoEffect(v){return v&&['none','shadow','glow'].includes(v.mode)&&['wordmark','tagline','both'].includes(v.target)&&typeof v.color==='string'&&/^#[0-9a-f]{6}$/i.test(v.color)&&Number.isInteger(v.blur)&&v.blur>=0&&v.blur<=40&&Number.isInteger(v.opacity)&&v.opacity>=0&&v.opacity<=100}
+function logoEffectFields(v){return {mode:v.mode,target:v.target,color:v.color.toLowerCase(),blur:v.blur,opacity:v.opacity}}
+async function heroLogoEffect(env){
+ try{const saved=JSON.parse(await getSetting(env,'hero_logo_effect'));if(validLogoEffect(saved))return logoEffectFields(saved)}catch{}
+ return {...DEFAULT_LOGO_EFFECT}
+}
 const DEFAULT_CROP={x:50,y:50,zoom:100};
 function validCrop(crop){return crop&&['x','y','zoom'].every(k=>Number.isInteger(crop[k]))&&crop.x>=0&&crop.x<=100&&crop.y>=0&&crop.y<=100&&crop.zoom>=100&&crop.zoom<=180}
 async function heroCrop(env){
@@ -99,7 +152,7 @@ function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&
 const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id)";
 async function content(env){
  const date=today();
- return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env)})
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
 }
 async function sendMessageCopy(env,name,address,message){
  if(!copyConfigured(env))return 'Email copies are not available yet.';
@@ -227,13 +280,19 @@ async function admin(req,env,url,path){
  }
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env)});
+ if(route==='privacy'&&m==='GET')return json(await privacyPolicy(env));
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
  if(route==='video'&&m==='POST'&&!req.headers.get('Content-Type')?.startsWith('multipart/form-data'))return uploadHeaderVideo(req,env,url);
  if((route==='gallery'||route==='video')&&m==='POST')return upload(req,env,url,route==='video');
  if(route==='event-poster'&&m==='POST')return uploadEventPoster(req,env,url);
  if(!['POST','PUT','DELETE'].includes(m))fail(405,'Method not allowed.');
- const b=await body(req,url);
+ const b=await body(req,url,route==='privacy'?64000:16000);
+ if(route==='privacy'&&m==='PUT'){
+  const policy={title:field(b.title,'policy title',150,true),body:field(b.body,'privacy policy',20000,true)};
+  await setSetting(env,'privacy_policy',JSON.stringify(policy));
+  return json({ok:true})
+ }
  if(route==='events'){
   if(m==='POST'){
    const result=await run(env,'INSERT INTO events(date,title,venue,location,time,tickets_url,notes) VALUES(?,?,?,?,?,?,?)',...eventValues(b));
@@ -250,6 +309,10 @@ async function admin(req,env,url,path){
  }
  else if(route==='event-poster'&&m==='DELETE')await removeEventPoster(env,b.id)
  else if(route==='gallery'){if(m==='PUT')await run(env,'UPDATE gallery SET caption=? WHERE id=?',field(b.caption,'caption',250),id(b.id));else if(m==='DELETE'){const item=await first(env,'SELECT object_key FROM gallery WHERE id=?',id(b.id));if(item){await run(env,'DELETE FROM gallery WHERE id=?',b.id);await env.BUCKET.delete(item.object_key)}}else fail(405,'Method not allowed.')}
+ else if(route==='logo-effect'&&m==='PUT'){
+  if(!validLogoEffect(b))fail(400,'Invalid hero logo effect settings.');
+  await setSetting(env,'hero_logo_effect',JSON.stringify(logoEffectFields(b)))
+ }
  else if(route==='video-crop'&&m==='PUT'){
   if(!validCrop(b))fail(400,'Invalid crop settings.');
   await setSetting(env,'hero_crop',JSON.stringify({x:b.x,y:b.y,zoom:b.zoom}));
@@ -257,5 +320,5 @@ async function admin(req,env,url,path){
  else if(route==='video'&&m==='DELETE'){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video','none');if(old&&old!=='none')await env.BUCKET.delete(old)}
  else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
  else if(route==='messages'&&m==='DELETE')await run(env,'DELETE FROM messages WHERE id=?',id(b.id));else fail(404,'Not found.');return json({ok:true})}
-async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return page(req,env,'/privacy.html');if(['/style.css','/main.js','/admin.js','/skydance-logo.webp'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}
+async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return privacyPage(req,env);if(['/style.css','/main.js','/admin.js','/skydance-logo.webp'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}
 export default{async fetch(req,env){let response;try{response=await route(req,env)}catch(err){if(!(err instanceof HttpError))console.error('Request failed:',err.message);response=json({error:err instanceof HttpError?err.message:'Service temporarily unavailable. Please try again.'},err.status||503)}const out=new Response(response.body,response);for(const [k,v] of Object.entries(headers))out.headers.set(k,v);return out}};
