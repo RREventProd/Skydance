@@ -202,3 +202,19 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 #crop-form output { color: var(--orange); font-variant-numeric: tabular-nums }
 #crop-form input[type=range] { grid-column: 1 / -1; appearance: auto; width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; accent-color: var(--orange-strong); cursor: pointer }
 .range-ends { grid-column: 1 / -1; display: flex; justify-content: space-between; font-weight: 400; color: var(--muted); font-size: 13px }
+
+/* Original transparent logo, framed in CSS (no resampling or recolouring). */
+.logo { display: block; position: relative; width: 160px; flex: 0 0 auto; aspect-ratio: 1280 / 460; overflow: hidden; line-height: normal; letter-spacing: normal }
+.logo img { display: block; position: absolute; top: -95.652174%; left: 0; width: 100%; height: auto; max-width: none }
+.logo.footer-logo { width: 144px; margin-bottom: 2px }
+.hero-content { display: flex; justify-content: center; padding-block: 40px 50px }
+.hero h1.hero-logo { display: block; position: relative; margin: 0; width: min(83%, 820px); aspect-ratio: 1280 / 590; overflow: hidden; line-height: normal; letter-spacing: normal; font-size: inherit }
+.hero-logo img { position: absolute; display: block; top: -74.576271%; left: 0; width: 100%; height: auto; max-width: none; filter: drop-shadow(0 2px 8px #0006) }
+@media(max-width:800px) {
+ .logo { width: 124px }
+ .hero-content { padding-block: 28px 38px }
+ .hero h1.hero-logo { width: min(100%, 620px) }
+}
+@media(max-width:370px) {
+ .logo { width: 106px }
+}
