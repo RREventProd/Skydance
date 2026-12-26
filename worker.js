@@ -150,10 +150,16 @@ async function page(req,env,path){
 }
 function turnstileConfigured(env){return Boolean(env.TURNSTILE_SITE_KEY&&env.TURNSTILE_SECRET_KEY)}
 function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&&turnstileConfigured(env))}
-const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id)";
+const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key,COALESCE(a.value,'') AS poster_alt,COALESCE(c.value,'') AS poster_credit FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id) LEFT JOIN settings a ON a.key=('media_alt:'||p.value) LEFT JOIN settings c ON c.key=('media_credit:'||p.value)";
+const gallerySelect="SELECT g.*,COALESCE(a.value,'') AS alt_text,COALESCE(c.value,'') AS credit FROM gallery g LEFT JOIN settings a ON a.key=('media_alt:'||g.object_key) LEFT JOIN settings c ON c.key=('media_credit:'||g.object_key) LEFT JOIN json_each(COALESCE((SELECT value FROM settings WHERE key='gallery_order'),'[]')) ranks ON CAST(ranks.value AS INTEGER)=g.id ORDER BY CASE WHEN ranks.key IS NULL THEN 0 ELSE 1 END,CAST(ranks.key AS INTEGER),g.id DESC";
+function mediaMetadata(env,key,alt,credit){
+ return [['media_alt:',alt],['media_credit:',credit]].filter(([,v])=>v!==undefined).map(([prefix,v])=>env.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(prefix+key,v))
+}
+function mediaMetadataDelete(env,key){return key?[env.DB.prepare('DELETE FROM settings WHERE key IN (?,?)').bind('media_alt:'+key,'media_credit:'+key)]:[]}
+
 async function content(env){
  const date=today();
- return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,gallerySelect),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
 }
 async function sendMessageCopy(env,name,address,message){
  if(!copyConfigured(env))return 'Email copies are not available yet.';
@@ -204,12 +210,13 @@ async function removeMedia(env,key){if(key&&key!=='none'){try{await env.BUCKET.d
 async function upload(req,env,url,headerVideo){
  const {form,file}=await uploadForm(req,url),kind=validateFile(file,!headerVideo,true);
  const caption=headerVideo?'':field(form.get('caption'),'caption',250);
+ const alt=headerVideo?'':field(form.get('alt_text'),'alternative text',500),credit=headerVideo?'':field(form.get('credit'),'credit',200);
  const prefix=headerVideo?'video-':kind.video?'gallery-video-':'photo-';
  const key=prefix+crypto.randomUUID()+'.'+kind.ext;
  await putMedia(env,key,file);
  try{
   if(headerVideo){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video',key);await removeMedia(env,old)}
-  else await run(env,'INSERT INTO gallery(object_key,caption) VALUES(?,?)',key,caption)
+  else await env.DB.batch([env.DB.prepare('INSERT INTO gallery(object_key,caption) VALUES(?,?)').bind(key,caption),...mediaMetadata(env,key,alt,credit)])
  }catch(err){await removeMedia(env,key);throw err}
  return json({ok:true})
 }
@@ -310,12 +317,14 @@ async function cancelHeaderUpload(req,env,url){
 async function uploadEventPoster(req,env,url){
  const {form,file}=await uploadForm(req,url,MAX_IMAGE);
  const eventId=id(Number(form.get('id'))),kind=validateFile(file,true,false);
+ const alt=field(form.get('alt_text'),'alternative text',500),credit=field(form.get('credit'),'credit',200);
  if(!await first(env,'SELECT id FROM events WHERE id=?',eventId))fail(404,'Event not found.');
  const setting='event_poster:'+eventId,old=await getSetting(env,setting);
  const key='event-poster-'+crypto.randomUUID()+'.'+kind.ext;
  await putMedia(env,key,file);
  try{
-  const result=await run(env,"INSERT INTO settings(key,value) SELECT ?,? FROM events WHERE id=? ON CONFLICT(key) DO UPDATE SET value=excluded.value",setting,key,eventId);
+  const statement=(k,v)=>env.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? FROM events WHERE id=? ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k,v,eventId);
+  const [result]=await env.DB.batch([statement(setting,key),statement('media_alt:'+key,alt),statement('media_credit:'+key,credit),...mediaMetadataDelete(env,old)]);
   if(!result.meta?.changes)fail(404,'Event not found.');
  }catch(err){await removeMedia(env,key);throw err}
  await removeMedia(env,old);
@@ -323,7 +332,7 @@ async function uploadEventPoster(req,env,url){
 }
 async function removeEventPoster(env,eventId){
  const setting='event_poster:'+id(eventId),old=await getSetting(env,setting);
- await run(env,'DELETE FROM settings WHERE key=?',setting);
+ await env.DB.batch([env.DB.prepare('DELETE FROM settings WHERE key=?').bind(setting),...mediaMetadataDelete(env,old)]);
  await removeMedia(env,old)
 }
 async function bundledMedia(req,env){
@@ -357,7 +366,7 @@ async function admin(req,env,url,path){
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
  if(route==='privacy'&&m==='GET')return json(await privacyPolicy(env));
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,gallerySelect),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
  if(route==='video-upload/start'&&m==='POST')return beginHeaderUpload(req,env,url);
  if(route==='video-upload/part'&&m==='PUT')return uploadHeaderPart(req,env,url);
@@ -367,7 +376,7 @@ async function admin(req,env,url,path){
  if((route==='gallery'||route==='video')&&m==='POST')return upload(req,env,url,route==='video');
  if(route==='event-poster'&&m==='POST')return uploadEventPoster(req,env,url);
  if(!['POST','PUT','DELETE'].includes(m))fail(405,'Method not allowed.');
- const b=await body(req,url,route==='privacy'?64000:16000);
+ const b=await body(req,url,['privacy','gallery-order'].includes(route)?64000:16000);
  if(route==='privacy'&&m==='PUT'){
   const policy={title:field(b.title,'policy title',150,true),body:field(b.body,'privacy policy',20000,true)};
   await setSetting(env,'privacy_policy',JSON.stringify(policy));
@@ -383,12 +392,33 @@ async function admin(req,env,url,path){
    return json({ok:true,id:eventId})
   }else{
    const eventId=id(b.id),setting='event_poster:'+eventId,old=await getSetting(env,setting);
-   await env.DB.batch([env.DB.prepare('DELETE FROM settings WHERE key=?').bind(setting),env.DB.prepare('DELETE FROM events WHERE id=?').bind(eventId)]);
+   await env.DB.batch([env.DB.prepare('DELETE FROM settings WHERE key=?').bind(setting),...mediaMetadataDelete(env,old),env.DB.prepare('DELETE FROM events WHERE id=?').bind(eventId)]);
    await removeMedia(env,old)
   }
  }
+ else if(route==='event-poster'&&m==='PUT'){
+  const key=await getSetting(env,'event_poster:'+id(b.id));
+  if(!key)fail(404,'Event poster not found.');
+  await env.DB.batch(mediaMetadata(env,key,field(b.alt_text,'alternative text',500),field(b.credit,'credit',200)))
+ }
  else if(route==='event-poster'&&m==='DELETE')await removeEventPoster(env,b.id)
- else if(route==='gallery'){if(m==='PUT')await run(env,'UPDATE gallery SET caption=? WHERE id=?',field(b.caption,'caption',250),id(b.id));else if(m==='DELETE'){const item=await first(env,'SELECT object_key FROM gallery WHERE id=?',id(b.id));if(item){await run(env,'DELETE FROM gallery WHERE id=?',b.id);await env.BUCKET.delete(item.object_key)}}else fail(405,'Method not allowed.')}
+ else if(route==='gallery-order'&&m==='PUT'){
+  if(!Array.isArray(b.ids)||b.ids.some(n=>!Number.isSafeInteger(n)||n<1)||new Set(b.ids).size!==b.ids.length)fail(400,'Invalid gallery order.');
+  const current=await query(env,'SELECT id FROM gallery');
+  const available=new Set(current.map(row=>row.id));
+  if(b.ids.length!==available.size||b.ids.some(n=>!available.has(n)))fail(409,'The gallery has changed. Refresh the admin page and try again.');
+  await setSetting(env,'gallery_order',JSON.stringify(b.ids));
+ }
+ else if(route==='gallery'){
+  const item=await first(env,'SELECT object_key FROM gallery WHERE id=?',id(b.id));
+  if(!item)fail(404,'Gallery item not found.');
+  if(m==='PUT'){
+   const alt=b.alt_text===undefined?undefined:field(b.alt_text,'alternative text',500),credit=b.credit===undefined?undefined:field(b.credit,'credit',200);
+   await env.DB.batch([env.DB.prepare('UPDATE gallery SET caption=? WHERE id=?').bind(field(b.caption,'caption',250),b.id),...mediaMetadata(env,item.object_key,alt,credit)])
+  }else if(m==='DELETE'){
+   await env.DB.batch([env.DB.prepare('DELETE FROM gallery WHERE id=?').bind(b.id),...mediaMetadataDelete(env,item.object_key)]);await removeMedia(env,item.object_key)
+  }else fail(405,'Method not allowed.')
+ }
  else if(route==='logo-effect'&&m==='PUT'){
   if(!validLogoEffect(b))fail(400,'Invalid hero logo effect settings.');
   await setSetting(env,'hero_logo_effect',JSON.stringify(logoEffectFields(b)))
