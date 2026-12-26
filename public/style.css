@@ -174,3 +174,31 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 .past-events-more[open] summary { margin-bottom: 12px }
 .event-details { min-width: 0; overflow-wrap: anywhere }
 @media(max-width:800px) { .past-events { margin-top: 40px } }
+
+/* Keep the archive compact; upcoming event artwork retains its existing size. */
+.past-events .event { grid-template-columns: 104px minmax(0, 1fr); padding-block: 16px }
+.past-events .event.has-poster { grid-template-columns: 104px 98px minmax(0, 1fr) }
+.past-events .event-poster { max-width: 125px }
+.past-events .event-poster img { max-height: 128px }
+@media(max-width:800px) {
+ .past-events .event { grid-template-columns: 64px minmax(0, 1fr); gap: 12px; align-items: center }
+ .past-events .event.has-poster { grid-template-columns: 64px minmax(64px, 98px) minmax(0, 1fr) }
+ .past-events .event.has-poster .date { grid-row: auto }
+ .past-events .event.has-poster .event-poster { grid-column: 2 }
+ .past-events .event.has-poster .event-details { grid-column: 3 }
+ .past-events .event h3 { font-size: 20px }
+}
+
+/* Header video crop controls. The preview uses the same cover positioning as the public hero. */
+.header-crop { margin-top: 32px; padding-top: 26px; border-top: 1px solid var(--line) }
+.header-crop h3 { font-size: 25px; margin: 0 0 8px; color: var(--text) }
+.crop-preview-tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin: 20px 0 12px }
+.crop-preview-tools label { min-width: min(180px,100%) }
+.crop-preview { position: relative; aspect-ratio: 1440 / 612; width: 100%; max-width: 920px; overflow: hidden; background: var(--purple-deep); margin-bottom: 10px }
+.crop-preview.mobile-preview { aspect-ratio: 390 / 472; max-width: 320px }
+.crop-preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center }
+#crop-form { max-width: 620px; margin-top: 24px }
+#crop-form label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 16px }
+#crop-form output { color: var(--orange); font-variant-numeric: tabular-nums }
+#crop-form input[type=range] { grid-column: 1 / -1; appearance: auto; width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; accent-color: var(--orange-strong); cursor: pointer }
+.range-ends { grid-column: 1 / -1; display: flex; justify-content: space-between; font-weight: 400; color: var(--muted); font-size: 13px }

@@ -16,6 +16,13 @@ function today(){const a=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Londo
 async function getSetting(env,key){return (await first(env,'SELECT value FROM settings WHERE key=?',key))?.value||null}
 async function heroVideo(env){const key=await getSetting(env,'hero_video');return key==='none'?null:(key||'header.mp4')}
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
+const DEFAULT_CROP={x:50,y:50,zoom:100};
+function validCrop(crop){return crop&&['x','y','zoom'].every(k=>Number.isInteger(crop[k]))&&crop.x>=0&&crop.x<=100&&crop.y>=0&&crop.y<=100&&crop.zoom>=100&&crop.zoom<=180}
+async function heroCrop(env){
+ try{const crop=JSON.parse(await getSetting(env,'hero_crop'));if(validCrop(crop))return {x:crop.x,y:crop.y,zoom:crop.zoom}}catch{}
+ return {...DEFAULT_CROP}
+}
+
 const decode64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),c=>c.charCodeAt(0));
 const parse64=s=>JSON.parse(new TextDecoder().decode(decode64(s)));
 // Every candidate token must pass signature, issuer, audience, time and email checks.
@@ -92,7 +99,7 @@ function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&
 const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id)";
 async function content(env){
  const date=today();
- return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env)})
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env)})
 }
 async function sendMessageCopy(env,name,address,message){
  if(!copyConfigured(env))return 'Email copies are not available yet.';
@@ -123,6 +130,7 @@ async function contact(req,env,url){
 const IMAGE_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};
 const VIDEO_TYPES={'video/mp4':'mp4','video/webm':'webm'};
 const MAX_IMAGE=8*1024*1024,MAX_VIDEO=30*1024*1024;
+const MAX_HEADER_VIDEO=90_000_000;
 async function uploadForm(req,url,max=MAX_VIDEO){
  sameOrigin(req,url);
  if(Number(req.headers.get('Content-Length'))>max+50000)fail(413,'File is too large.');
@@ -147,6 +155,26 @@ async function upload(req,env,url,headerVideo){
  try{
   if(headerVideo){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video',key);await removeMedia(env,old)}
   else await run(env,'INSERT INTO gallery(object_key,caption) VALUES(?,?)',key,caption)
+ }catch(err){await removeMedia(env,key);throw err}
+ return json({ok:true})
+}
+async function uploadHeaderVideo(req,env,url){
+ sameOrigin(req,url);
+ const type=req.headers.get('Content-Type')?.trim().toLowerCase(),ext=Object.hasOwn(VIDEO_TYPES,type)?VIDEO_TYPES[type]:null;
+ if(!ext)fail(400,'Choose an MP4 or WebM video.');
+ const rawLength=req.headers.get('Content-Length');
+ if(!rawLength)fail(411,'The upload must include a known file size. Please choose the video again.');
+ const size=Number(rawLength);
+ if(!Number.isSafeInteger(size)||size<=0||!req.body)fail(400,'Choose a valid video file.');
+ if(size>MAX_HEADER_VIDEO)fail(413,'Header videos must be 90 MB or smaller.');
+ const key='video-'+crypto.randomUUID()+'.'+ext;
+ // Stream the known-length request directly to R2 instead of buffering a multipart upload.
+ try{
+  const object=await env.BUCKET.put(key,req.body,{httpMetadata:{contentType:type}});
+  if(object?.size!==size)fail(400,'The video upload was incomplete. Please try again.');
+  const old=await getSetting(env,'hero_video');
+  await setSetting(env,'hero_video',key);
+  await removeMedia(env,old)
  }catch(err){await removeMedia(env,key);throw err}
  return json({ok:true})
 }
@@ -199,8 +227,9 @@ async function admin(req,env,url,path){
  }
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env)});
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
+ if(route==='video'&&m==='POST'&&!req.headers.get('Content-Type')?.startsWith('multipart/form-data'))return uploadHeaderVideo(req,env,url);
  if((route==='gallery'||route==='video')&&m==='POST')return upload(req,env,url,route==='video');
  if(route==='event-poster'&&m==='POST')return uploadEventPoster(req,env,url);
  if(!['POST','PUT','DELETE'].includes(m))fail(405,'Method not allowed.');
@@ -221,6 +250,10 @@ async function admin(req,env,url,path){
  }
  else if(route==='event-poster'&&m==='DELETE')await removeEventPoster(env,b.id)
  else if(route==='gallery'){if(m==='PUT')await run(env,'UPDATE gallery SET caption=? WHERE id=?',field(b.caption,'caption',250),id(b.id));else if(m==='DELETE'){const item=await first(env,'SELECT object_key FROM gallery WHERE id=?',id(b.id));if(item){await run(env,'DELETE FROM gallery WHERE id=?',b.id);await env.BUCKET.delete(item.object_key)}}else fail(405,'Method not allowed.')}
+ else if(route==='video-crop'&&m==='PUT'){
+  if(!validCrop(b))fail(400,'Invalid crop settings.');
+  await setSetting(env,'hero_crop',JSON.stringify({x:b.x,y:b.y,zoom:b.zoom}));
+ }
  else if(route==='video'&&m==='DELETE'){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video','none');if(old&&old!=='none')await env.BUCKET.delete(old)}
  else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
  else if(route==='messages'&&m==='DELETE')await run(env,'DELETE FROM messages WHERE id=?',id(b.id));else fail(404,'Not found.');return json({ok:true})}

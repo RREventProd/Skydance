@@ -7,8 +7,49 @@ function record(target,title,detail,actions=[],image){const row=e('div','','reco
 async function run(fn,success){try{await fn();await load();msg(success)}catch(err){msg(err.message,true)}}
 function remove(path,id){if(confirm('Remove this item?'))run(()=>api(path,'DELETE',{id}),'Removed.')}
 function render(){for(const id of ['events-records','gallery-records','subscriber-records','message-records','video-record'])$('#'+id).replaceChildren();for(const item of data.events)record($('#events-records'),item.title,[item.date,item.venue,item.location,item.time].filter(Boolean).join(' · '),[btn('Edit',()=>{const f=$('#event-form');for(const k of ['id','title','date','venue','location','time','tickets_url','notes'])f.elements[k].value=item[k];f.elements.poster.value='';$('#cancel-event').hidden=false;showPoster(item.poster_key);f.scrollIntoView({behavior:'smooth'})}),btn('Delete',()=>remove('events',item.id),true)],item.poster_key?'/media/'+item.poster_key:null);for(const item of data.gallery)record($('#gallery-records'),item.caption||(/\.(mp4|webm)$/i.test(item.object_key)?'Untitled video':'Untitled photo'),item.created_at,[btn('Edit caption',()=>{const v=prompt('Caption / description',item.caption);if(v!==null)run(()=>api('gallery','PUT',{id:item.id,caption:v}),'Caption updated.')}),btn('Delete',()=>remove('gallery',item.id),true)],'/media/'+item.object_key);for(const item of data.subscribers)record($('#subscriber-records'),item.name,item.email+' · '+item.subscribed_at,[btn('Edit name',()=>{const name=prompt('Subscriber name',item.name);if(name)run(()=>api('subscribers','PUT',{email:item.email,name}),'Subscriber updated.')}),btn('Remove',()=>remove('subscribers',item.email),true)]);for(const item of data.messages){const reply=e('a','Reply','subbutton');reply.href='mailto:'+item.email;record($('#message-records'),item.name+' · '+item.email,item.received_at+'\n'+item.message,[reply,btn('Delete',()=>remove('messages',item.id),true)])}if(data.video)record($('#video-record'),'Current header video',data.video,[btn('Remove video',()=>remove('video','hero'),true)]);else $('#video-record').append(e('p','No video uploaded yet.','fine'));for(const [id,key] of [['events-records','events'],['gallery-records','gallery'],['subscriber-records','subscribers'],['message-records','messages']])if(!data[key].length)$('#'+id).append(e('p','Nothing here yet.','fine'))}
-async function load(){data=await api('overview');render()}
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b})});
+async function load(){data=await api('overview');render();renderCrop()}
+const cropForm=$('#crop-form'),cropPreview=$('#crop-preview-video'),cropStatus=$('#crop-status');
+const defaultCrop={x:50,y:50,zoom:100};
+let previewKey=null,previewShouldPlay=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+function readCrop(){return Object.fromEntries(['x','y','zoom'].map(k=>[k,Number(cropForm.elements[k].value)]))}
+function cropMessage(text,error=false){cropStatus.textContent=text;cropStatus.classList.toggle('error',error)}
+function applyCrop(){
+ const {x,y,zoom}=readCrop(),position=x+'% '+y+'%';
+ cropPreview.style.objectPosition=position;cropPreview.style.transformOrigin=position;cropPreview.style.transform='scale('+zoom/100+')';
+ for(const [k,value] of Object.entries({x,y,zoom}))$('#crop-'+k+'-value').textContent=value+'%';
+}
+function writeCrop(crop){for(const k of ['x','y','zoom'])cropForm.elements[k].value=(crop||defaultCrop)[k]??defaultCrop[k];applyCrop()}
+function updatePreview(){
+ const active=!!data.video&&!$('#video').hidden;
+ if(!active){cropPreview.pause();return}
+ if(previewKey!==data.video){
+  previewKey=data.video;cropPreview.src='/media/'+data.video;cropPreview.defaultMuted=true;cropPreview.muted=true
+ }
+ if(previewShouldPlay)cropPreview.play().catch(()=>{});
+ else cropPreview.pause()
+}
+function renderCrop(){
+ $('#header-crop').hidden=!data.video;
+ if(!data.video){cropPreview.pause();cropPreview.removeAttribute('src');cropPreview.load();previewKey=null;return}
+ writeCrop(data.videoCrop);cropMessage('');updatePreview()
+}
+cropPreview.addEventListener('play',()=>{$('#crop-preview-play').textContent='Pause preview'});
+cropPreview.addEventListener('pause',()=>{$('#crop-preview-play').textContent='Play preview'});
+cropPreview.addEventListener('error',()=>{if(data.video&&cropPreview.getAttribute('src'))cropMessage('The video preview could not be loaded.',true)});
+cropPreview.addEventListener('volumechange',()=>{if(!cropPreview.muted)cropPreview.muted=true});
+$('#crop-preview-play').textContent=previewShouldPlay?'Pause preview':'Play preview';
+$('#crop-preview-play').onclick=()=>{previewShouldPlay=cropPreview.paused;updatePreview()};
+$('#crop-viewport').onchange=ev=>{$('#crop-preview').classList.toggle('mobile-preview',ev.currentTarget.value==='mobile')};
+cropForm.addEventListener('input',()=>{applyCrop();cropMessage('Unsaved crop changes.')});
+$('#crop-reset').onclick=()=>{writeCrop(defaultCrop);cropMessage('Crop reset. Save to apply it to the website.')};
+cropForm.onsubmit=async ev=>{
+ ev.preventDefault();const button=cropForm.querySelector('button.button');button.disabled=true;
+ try{const crop=readCrop();await api('video-crop','PUT',crop);data.videoCrop=crop;cropMessage('Crop saved. The website will use this crop.');msg('Header crop saved.')}
+ catch(err){cropMessage(err.message,true)}
+ finally{button.disabled=false}
+};
+
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b});updatePreview()});
 function showPoster(key){const p=$('#event-poster-preview');p.hidden=!key;if(key)p.querySelector('img').src='/media/'+key;else p.querySelector('img').removeAttribute('src')}
 function resetEvent(){$('#event-form').reset();$('#event-form').elements.id.value='';$('#cancel-event').hidden=true;showPoster(null)}
 $('#cancel-event').onclick=resetEvent;
@@ -26,5 +67,19 @@ $('#event-form').onsubmit=async ev=>{
  }catch(err){if(saved){try{await load()}catch{}msg('Event saved, but the poster could not be uploaded. '+err.message,true)}else msg(err.message,true)}
  finally{button.disabled=false}
 };
-for(const [form,path,success] of [['gallery-form','gallery','Media uploaded.'],['video-form','video','Header video uploaded.'],['subscriber-form','subscribers','Subscriber added.']])$('#'+form).onsubmit=ev=>{ev.preventDefault();const f=ev.currentTarget,fd=new FormData(f);run(async()=>{const b=f.querySelector('button');b.disabled=true;try{await api(path,'POST',path==='subscribers'?{...Object.fromEntries(fd),consent:f.consent.checked}:fd);f.reset()}finally{b.disabled=false}},success)};
+for(const [form,path,success] of [['gallery-form','gallery','Media uploaded.'],['subscriber-form','subscribers','Subscriber added.']])$('#'+form).onsubmit=ev=>{ev.preventDefault();const f=ev.currentTarget,fd=new FormData(f);run(async()=>{const b=f.querySelector('button');b.disabled=true;try{await api(path,'POST',path==='subscribers'?{...Object.fromEntries(fd),consent:f.consent.checked}:fd);f.reset()}finally{b.disabled=false}},success)};
+$('#video-form').onsubmit=async ev=>{
+ ev.preventDefault();const form=ev.currentTarget,file=form.elements.file.files[0],button=form.querySelector('button'),status=$('#video-upload-status');
+ const report=(text,error=false)=>{status.textContent=text;status.classList.toggle('error',error)};
+ if(!file||!['video/mp4','video/webm'].includes(file.type)){report('Choose an MP4 or WebM video.',true);return}
+ if(file.size>90_000_000){report('Header videos must be 90 MB or smaller.',true);return}
+ button.disabled=true;report('Uploading video… Keep this page open.');
+ try{
+  const r=await fetch('/admin/api/video',{method:'POST',headers:{'Content-Type':file.type},body:file});
+  let d;try{d=await r.json()}catch{}
+  if(!r.ok)throw Error(d?.error||(r.status===413?'The upload exceeds the server limit.':'Upload failed. Please try again.'));
+  form.reset();await load();report('Header video uploaded.');msg('Header video uploaded.')
+ }catch(err){report(err.message,true)}
+ finally{button.disabled=false}
+};
 load().then(()=>msg('Ready to manage your website.')).catch(err=>msg(err.message,true));
