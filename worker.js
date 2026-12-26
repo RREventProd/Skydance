@@ -15,6 +15,7 @@ function eventValues(b){const date=field(b.date,'date',10,true);if(!/^\d{4}-\d{2
 function today(){const a=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());return ['year','month','day'].map(t=>a.find(p=>p.type===t).value).join('-')}
 async function getSetting(env,key){return (await first(env,'SELECT value FROM settings WHERE key=?',key))?.value||null}
 async function heroVideo(env){const key=await getSetting(env,'hero_video');return key==='none'?null:(key||'header.mp4')}
+async function mobileHeroVideo(env){const key=await getSetting(env,'hero_video_mobile');return key&&key!=='none'?key:null}
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
 
 const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit the contact form, your name, email and message are stored for Skydance to respond. If you request an email copy and email delivery is available, your message and email address will be shared with the email delivery provider to send your copy. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Subscription is optional.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
@@ -152,7 +153,7 @@ function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&
 const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id)";
 async function content(env){
  const date=today();
- return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
 }
 async function sendMessageCopy(env,name,address,message){
  if(!copyConfigured(env))return 'Email copies are not available yet.';
@@ -184,6 +185,7 @@ const IMAGE_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','ima
 const VIDEO_TYPES={'video/mp4':'mp4','video/webm':'webm'};
 const MAX_IMAGE=8*1024*1024,MAX_VIDEO=30*1024*1024;
 const MAX_HEADER_VIDEO=90_000_000;
+const MAX_MULTIPART_VIDEO=1_000_000_000,VIDEO_PART_SIZE=32*1024*1024;
 async function uploadForm(req,url,max=MAX_VIDEO){
  sameOrigin(req,url);
  if(Number(req.headers.get('Content-Length'))>max+50000)fail(413,'File is too large.');
@@ -231,6 +233,80 @@ async function uploadHeaderVideo(req,env,url){
  }catch(err){await removeMedia(env,key);throw err}
  return json({ok:true})
 }
+const uploadSessionKey=id=>'header_upload:'+id;
+const validUploadId=id=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+const videoSetting=target=>target==='mobile'?'hero_video_mobile':'hero_video';
+async function readUploadSession(env,id){
+ if(!validUploadId(id))fail(400,'Invalid upload session.');
+ const raw=await getSetting(env,uploadSessionKey(id));
+ if(!raw)return null;
+ const session=JSON.parse(raw);
+ if(!session||!session.key||!session.uploadId)fail(404,'Upload session not found.');
+ return session
+}
+async function beginHeaderUpload(req,env,url){
+ const b=await body(req,url);
+ if(!['desktop','mobile'].includes(b.target)||typeof b.type!=='string'||!Object.hasOwn(VIDEO_TYPES,b.type))fail(400,'Choose an MP4 or WebM video and a version.');
+ if(!Number.isSafeInteger(b.size)||b.size<=0)fail(400,'Choose a valid video file.');
+ if(b.size>MAX_MULTIPART_VIDEO)fail(413,'Header videos must be 1 GB or smaller.');
+ const id=crypto.randomUUID(),key='video-'+id+'.'+VIDEO_TYPES[b.type];
+ const multipart=await env.BUCKET.createMultipartUpload(key,{httpMetadata:{contentType:b.type}});
+ const session={key,uploadId:multipart.uploadId,target:b.target,type:b.type,size:b.size,created:Date.now()};
+ try{await setSetting(env,uploadSessionKey(id),JSON.stringify(session))}
+ catch(err){try{await multipart.abort()}catch{}throw err}
+ return json({id,partSize:VIDEO_PART_SIZE})
+}
+async function uploadHeaderPart(req,env,url){
+ sameOrigin(req,url);
+ const session=await readUploadSession(env,url.searchParams.get('id'));
+ if(!session)fail(404,'Upload session not found.');
+ if(Date.now()-session.created>86400000)fail(410,'Upload expired. Please start again.');
+ const part=Number(url.searchParams.get('part')),count=Math.ceil(session.size/VIDEO_PART_SIZE);
+ if(!Number.isInteger(part)||part<1||part>count)fail(400,'Invalid upload part.');
+ const expected=Math.min(VIDEO_PART_SIZE,session.size-(part-1)*VIDEO_PART_SIZE),length=req.headers.get('Content-Length');
+ if(!length||Number(length)!==expected||!req.body)fail(400,'Incorrect upload part size.');
+ const upload=env.BUCKET.resumeMultipartUpload(session.key,session.uploadId);
+ const result=await upload.uploadPart(part,req.body);
+ return json({partNumber:result.partNumber,etag:result.etag})
+}
+async function finishHeaderUpload(req,env,url){
+ const b=await body(req,url),session=await readUploadSession(env,b.id);
+ if(!session){
+  // A lost completion response can be retried after the session was removed.
+  const keys=[await getSetting(env,'hero_video'),await getSetting(env,'hero_video_mobile')];
+  if(keys.some(key=>key&&key.startsWith('video-'+b.id+'.')))return json({ok:true});
+  fail(404,'Upload session not found.')
+ }
+ if(Date.now()-session.created>86400000)fail(410,'Upload expired. Please start again.');
+ const count=Math.ceil(session.size/VIDEO_PART_SIZE);
+ if(!Array.isArray(b.parts)||b.parts.length!==count||!b.parts.every((p,i)=>p&&p.partNumber===i+1&&typeof p.etag==='string'&&/^[a-f0-9]{32}$/i.test(p.etag)))fail(400,'The video upload is incomplete.');
+ const setting=videoSetting(session.target);
+ let obj=await env.BUCKET.head(session.key);
+ if(!obj){
+  const upload=env.BUCKET.resumeMultipartUpload(session.key,session.uploadId);
+  obj=await upload.complete(b.parts.map(p=>({partNumber:p.partNumber,etag:p.etag})))
+ }
+ if(obj.size!==session.size){await removeMedia(env,session.key);fail(400,'The video upload was incomplete. Please try again.')}
+ const old=await getSetting(env,setting);
+ await setSetting(env,setting,session.key);
+ if(old!==session.key)await removeMedia(env,old);
+ try{await run(env,'DELETE FROM settings WHERE key=?',uploadSessionKey(b.id))}catch{console.warn('Unable to remove upload session')}
+ return json({ok:true})
+}
+async function cancelHeaderUpload(req,env,url){
+ const b=await body(req,url),session=await readUploadSession(env,b.id);
+ if(session){
+  const keys=[await getSetting(env,'hero_video'),await getSetting(env,'hero_video_mobile')];
+  // Never delete a video that has already been published.
+  if(!keys.includes(session.key)){
+   const obj=await env.BUCKET.head(session.key);
+   if(obj)await removeMedia(env,session.key);
+   else try{await env.BUCKET.resumeMultipartUpload(session.key,session.uploadId).abort()}catch{console.warn('Upload already expired or aborted')}
+  }
+  await run(env,'DELETE FROM settings WHERE key=?',uploadSessionKey(b.id))
+ }
+ return json({ok:true})
+}
 async function uploadEventPoster(req,env,url){
  const {form,file}=await uploadForm(req,url,MAX_IMAGE);
  const eventId=id(Number(form.get('id'))),kind=validateFile(file,true,false);
@@ -269,7 +345,7 @@ async function bundledMedia(req,env){
  if(status===206)h.set('Content-Range','bytes '+start+'-'+end+'/'+size);
  return new Response(req.method==='HEAD'?null:bytes.subarray(start,end+1),{status,headers:h});
 }
-async function media(req,env,key){if(key==='header.mp4'){if(await heroVideo(env)!==key)fail(404,'Not found.');return bundledMedia(req,env)}if(!/^(photo|video|gallery-video|event-poster)-[0-9a-f-]{36}\.(jpg|png|gif|webp|mp4|webm)$/.test(key))fail(404,'Not found.');if(key.startsWith('photo-')||key.startsWith('gallery-video-')){if(!await first(env,'SELECT id FROM gallery WHERE object_key=?',key))fail(404,'Not found.')}else if(key.startsWith('event-poster-')){if(!await first(env,"SELECT e.id FROM events e JOIN settings p ON p.key=('event_poster:'||e.id) WHERE p.value=?",key))fail(404,'Not found.')}else if(await getSetting(env,'hero_video')!==key)fail(404,'Not found.');const obj=await env.BUCKET.get(key,req.headers.has('Range')?{range:req.headers}:{});if(!obj)fail(404,'Not found.');const h=new Headers();obj.writeHttpMetadata(h);h.set('ETag',obj.httpEtag);h.set('Accept-Ranges','bytes');h.set('Cache-Control','public, max-age=3600');let status=200;if(obj.range&&req.headers.has('Range')){const {offset,length}=obj.range;if(Number.isFinite(offset)&&Number.isFinite(length)){h.set('Content-Range','bytes '+offset+'-'+(offset+length-1)+'/'+obj.size);h.set('Content-Length',String(length));status=206}}if(status===200)h.set('Content-Length',String(obj.size));return new Response(req.method==='HEAD'?null:obj.body,{status,headers:h})}
+async function media(req,env,key){if(key==='header.mp4'){if(await heroVideo(env)!==key)fail(404,'Not found.');return bundledMedia(req,env)}if(!/^(photo|video|gallery-video|event-poster)-[0-9a-f-]{36}\.(jpg|png|gif|webp|mp4|webm)$/.test(key))fail(404,'Not found.');if(key.startsWith('photo-')||key.startsWith('gallery-video-')){if(!await first(env,'SELECT id FROM gallery WHERE object_key=?',key))fail(404,'Not found.')}else if(key.startsWith('event-poster-')){if(!await first(env,"SELECT e.id FROM events e JOIN settings p ON p.key=('event_poster:'||e.id) WHERE p.value=?",key))fail(404,'Not found.')}else if(await getSetting(env,'hero_video')!==key&&await mobileHeroVideo(env)!==key)fail(404,'Not found.');const obj=await env.BUCKET.get(key,req.headers.has('Range')?{range:req.headers}:{});if(!obj)fail(404,'Not found.');const h=new Headers();obj.writeHttpMetadata(h);h.set('ETag',obj.httpEtag);h.set('Accept-Ranges','bytes');h.set('Cache-Control','public, max-age=3600');let status=200;if(obj.range&&req.headers.has('Range')){const {offset,length}=obj.range;if(Number.isFinite(offset)&&Number.isFinite(length)){h.set('Content-Range','bytes '+offset+'-'+(offset+length-1)+'/'+obj.size);h.set('Content-Length',String(length));status=206}}if(status===200)h.set('Content-Length',String(obj.size));return new Response(req.method==='HEAD'?null:obj.body,{status,headers:h})}
 function csvCell(v){let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
 async function admin(req,env,url,path){
  const auth=await authorize(req,env);
@@ -281,8 +357,12 @@ async function admin(req,env,url,path){
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
  if(route==='privacy'&&m==='GET')return json(await privacyPolicy(env));
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,'SELECT * FROM gallery ORDER BY id DESC'),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
+ if(route==='video-upload/start'&&m==='POST')return beginHeaderUpload(req,env,url);
+ if(route==='video-upload/part'&&m==='PUT')return uploadHeaderPart(req,env,url);
+ if(route==='video-upload/finish'&&m==='POST')return finishHeaderUpload(req,env,url);
+ if(route==='video-upload/cancel'&&m==='POST')return cancelHeaderUpload(req,env,url);
  if(route==='video'&&m==='POST'&&!req.headers.get('Content-Type')?.startsWith('multipart/form-data'))return uploadHeaderVideo(req,env,url);
  if((route==='gallery'||route==='video')&&m==='POST')return upload(req,env,url,route==='video');
  if(route==='event-poster'&&m==='POST')return uploadEventPoster(req,env,url);
@@ -317,7 +397,7 @@ async function admin(req,env,url,path){
   if(!validCrop(b))fail(400,'Invalid crop settings.');
   await setSetting(env,'hero_crop',JSON.stringify({x:b.x,y:b.y,zoom:b.zoom}));
  }
- else if(route==='video'&&m==='DELETE'){const old=await getSetting(env,'hero_video');await setSetting(env,'hero_video','none');if(old&&old!=='none')await env.BUCKET.delete(old)}
+ else if((route==='video'||route==='video-mobile')&&m==='DELETE'){const setting=videoSetting(route==='video-mobile'?'mobile':'desktop'),old=await getSetting(env,setting);await setSetting(env,setting,'none');await removeMedia(env,old)}
  else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
  else if(route==='messages'&&m==='DELETE')await run(env,'DELETE FROM messages WHERE id=?',id(b.id));else fail(404,'Not found.');return json({ok:true})}
 async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return privacyPage(req,env);if(['/style.css','/main.js','/admin.js','/skydance-logo.webp'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}

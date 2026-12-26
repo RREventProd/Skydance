@@ -246,3 +246,5 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 .logo-effect-form input[type=range] { grid-column: 1 / -1; appearance: auto; width: 100%; padding: 0; border: 0; background: transparent; accent-color: var(--orange-strong); cursor: pointer }
 
 @media(max-width:800px) { .logo.footer-logo { width: 100px } }
+
+#video-upload-progress { width: 100%; max-width: 620px; height: 14px; accent-color: var(--orange-strong) }
