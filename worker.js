@@ -89,8 +89,9 @@ function accessCookie(req){
 async function authorize(req,env){
  const issuer=String(env.ACCESS_TEAM_DOMAIN||'').trim().replace(/\/$/,'');
  const aud=String(env.ACCESS_AUD||'').trim();
- const allowedEmail=String(env.ADMIN_EMAIL||'').trim().toLowerCase();
- if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(issuer)||!aud)return {ok:false,code:'A01'};
+ // Allow a comma-separated list, retaining support for the original single email.
+ const allowedEmails=new Set(String(env.ADMIN_EMAIL||'').split(/[,;\n]+/).map(value=>value.trim().toLowerCase()).filter(Boolean));
+ if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(issuer)||!aud||!allowedEmails.size)return {ok:false,code:'A01'};
  const candidates=[...new Set([req.headers.get('Cf-Access-Jwt-Assertion')||'',accessCookie(req)].filter(Boolean))];
  if(!candidates.length)return {ok:false,code:'A02'};
  let reason='A03';
@@ -106,7 +107,7 @@ async function authorize(req,env){
    if(!(Array.isArray(claims.aud)?claims.aud:[claims.aud]).includes(aud)){reason='A05';continue}
    if(!Number.isFinite(claims.exp)||claims.exp<=now||(claims.nbf!=null&&(!Number.isFinite(claims.nbf)||claims.nbf>now))){reason='A06';continue}
    if(claims.type!=null&&claims.type!=='app'){reason='A05';continue}
-   if(typeof claims.email!=='string'||!claims.email.trim()||(allowedEmail&&claims.email.trim().toLowerCase()!==allowedEmail)){reason='A07';continue}
+   if(typeof claims.email!=='string'||!claims.email.trim()||(!allowedEmails.has(claims.email.trim().toLowerCase()))){reason='A07';continue}
    checked.push({h,p,sig,kid:header.kid})
   }catch{reason='A03'}
  }
