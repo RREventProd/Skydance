@@ -18,7 +18,7 @@ async function heroVideo(env){const key=await getSetting(env,'hero_video');retur
 async function mobileHeroVideo(env){const key=await getSetting(env,'hero_video_mobile');return key&&key!=='none'?key:null}
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
 
-const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit a contact message, your name, email and message are sent to the Skydance email inbox through our email delivery provider, Resend, so we can respond. If you request a copy, the provider also sends it to the email address you enter. New messages are not stored in the website database. Short-lived, pseudonymous rate-limit counters help prevent abuse. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Subscription is optional.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
+const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit a contact message, your name, email and message are sent to the Skydance email inbox through our email delivery provider, Resend, so we can respond. If you request a copy, the provider also sends it to the email address you enter. New messages are not stored in the website database. Short-lived, pseudonymous rate-limit counters help prevent abuse. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Your name and email are also shared with Resend to manage newsletter subscriptions. Subscription is optional and you can unsubscribe using the link in any newsletter.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
 async function privacyPolicy(env){
  const saved=await getSetting(env,'privacy_policy');
  if(saved){try{const p=JSON.parse(saved);if(typeof p.title==='string'&&p.title.trim()&&typeof p.body==='string'&&p.body.trim())return {title:p.title,body:p.body}}catch{}}
@@ -183,6 +183,45 @@ async function resendEmail(env,payload,kind,reference){
   return true
  }catch{console.warn(JSON.stringify({...log,status:'provider_unavailable'}));return false}
 }
+// Keep the transactional sending key separate from the full-access Contacts key.
+function resendContactsConfigured(env){return Boolean(String(env.RESEND_MAILING_API_KEY||'').trim())}
+async function resendContactRequest(env,method,path='',payload){
+ if(!resendContactsConfigured(env))return {ok:false,status:0};
+ try{
+  const response=await fetch('https://api.resend.com/contacts'+path,{method,headers:{Authorization:'Bearer '+env.RESEND_MAILING_API_KEY,'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),signal:AbortSignal.timeout(5000)});
+  const data=await response.json().catch(()=>null);
+  if(!response.ok&&response.status!==404)console.warn(JSON.stringify({event:'skydance_resend_contact',method,status:response.status}));
+  return {ok:response.ok,status:response.status,data}
+ }catch{console.warn(JSON.stringify({event:'skydance_resend_contact',method,status:'unavailable'}));return {ok:false,status:0}}
+}
+function resendContactPath(address){return '/'+encodeURIComponent(address)}
+function contactName(name){const [first,...rest]=name.trim().split(/\s+/);return {first_name:first,last_name:rest.join(' ')}}
+async function syncSubscriber(env,address,name,edit=false){
+ const path=resendContactPath(address),existing=await resendContactRequest(env,'GET',path);
+ // Never reset an existing contact's unsubscribe preference, including during CSV backfills or repeat signups.
+ if(existing.ok){
+  if(!existing.data||typeof existing.data.unsubscribed!=='boolean')return false;
+  if(edit)return (await resendContactRequest(env,'PATCH',path,contactName(name))).ok;
+  return true
+ }
+ if(existing.status!==404)return false;
+ // Create only if genuinely missing. Omit unsubscribed on create so a racing duplicate cannot explicitly reset it.
+ const created=await resendContactRequest(env,'POST','',{email:address,...contactName(name)});
+ if(created.ok)return true;
+ if(created.status===409||created.status===422){const again=await resendContactRequest(env,'GET',path);return again.ok&&typeof again.data?.unsubscribed==='boolean'}
+ return false
+}
+async function unsubscribeSubscriber(env,address){
+ const response=await resendContactRequest(env,'PATCH',resendContactPath(address),{unsubscribed:true});
+ return response.ok||response.status===404
+}
+async function checkSubscriptionRate(req,env,address){
+ const hour=Math.floor(Date.now()/3600000),pad=n=>String(n).padStart(12,'0');
+ const ip=req.headers.get('CF-Connecting-IP')||'unknown';
+ await run(env,"DELETE FROM settings WHERE key GLOB 'subscribe_rate:*' AND key<?",'subscribe_rate:'+pad(hour-24));
+ const key='subscribe_rate:'+pad(hour)+':';
+ if(!await reserveRate(env,key+await rateHash(env,'subscribe-ip:'+ip),1,10)||!await reserveRate(env,key+await rateHash(env,'subscribe-email:'+address),1,3))fail(429,'The mailing list request limit has been reached. Please try again later.');
+}
 async function rateHash(env,value){
  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.TURNSTILE_SECRET_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const bytes=new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(value)));
@@ -228,8 +267,12 @@ async function contact(req,env,url){
   result+=' Reference: '+reference;
  }
  if(consent){
-  try{await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,consentText);result+=(result?' ':'Thank you — ')+'Your mailing list request has been saved.'}
-  catch(err){if(!message)throw err;result+=' Your mailing list request could not be saved. Please try subscribing separately.'}
+  try{
+   if(!message)await checkSubscriptionRate(req,env,address);
+   await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,consentText);
+   const synced=await syncSubscriber(env,address,name);
+   result+=(result?' ':'Thank you — ')+(synced?'Your mailing list request has been received.':'Your mailing list request has been saved, but email provider synchronisation is pending.');
+  }catch(err){if(!message)throw err;result+=' Your mailing list request could not be saved. Please try subscribing separately.'}
  }
  return json({message:result})
 }
@@ -412,7 +455,7 @@ async function admin(req,env,url,path){
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
  if(route==='privacy'&&m==='GET')return json(await privacyPolicy(env));
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,gallerySelect),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,gallerySelect),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),resendContactsConfigured:resendContactsConfigured(env),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
  if(route==='video-upload/start'&&m==='POST')return beginHeaderUpload(req,env,url);
  if(route==='video-upload/part'&&m==='PUT')return uploadHeaderPart(req,env,url);
@@ -474,7 +517,30 @@ async function admin(req,env,url,path){
   await setSetting(env,'hero_crop',JSON.stringify({x:b.x,y:b.y,zoom:b.zoom}));
  }
  else if((route==='video'||route==='video-mobile')&&m==='DELETE'){const setting=videoSetting(route==='video-mobile'?'mobile':'desktop'),old=await getSetting(env,setting);await setSetting(env,setting,'none');await removeMedia(env,old)}
- else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
+ else if(route==='subscribers-sync'&&m==='POST'){
+  const address=email(b.email),item=await first(env,'SELECT email,name FROM subscribers WHERE email=?',address);
+  if(!item)fail(404,'Subscriber not found.');
+  if(!await syncSubscriber(env,address,item.name))fail(502,'Could not sync this subscriber. Check the Resend Contacts API key and try again.');
+ }
+ else if(route==='subscribers'){
+  if(m==='POST'){
+   if(b.consent!==true)fail(400,'Explicit consent is required.');
+   const address=email(b.email),name=field(b.name,'name',120,true);
+   if(address.endsWith('@gmail.co.uk'))fail(400,'Please check the Gmail address; Gmail addresses normally end in @gmail.com.');
+   await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,consentText+' (added by administrator)');
+   if(!await syncSubscriber(env,address,name))fail(502,'Subscriber saved locally, but Resend sync failed. Refresh the list and use Sync to Resend.');
+  }else if(m==='PUT'){
+   const address=email(b.email),name=field(b.name,'name',120,true);
+   if(!await first(env,'SELECT email FROM subscribers WHERE email=?',address))fail(404,'Subscriber not found.');
+   if(resendContactsConfigured(env)&&!await syncSubscriber(env,address,name,true))fail(502,'Could not update Resend. Please try again.');
+   await run(env,'UPDATE subscribers SET name=? WHERE email=?',name,address);
+  }else{
+   const address=email(b.id);
+   if(!await first(env,'SELECT email FROM subscribers WHERE email=?',address))fail(404,'Subscriber not found.');
+   if(!await unsubscribeSubscriber(env,address))fail(502,'Cannot confirm the removal in Resend. Check the Contacts API key and try again.');
+   await run(env,'DELETE FROM subscribers WHERE email=?',address)
+  }
+ }
  else fail(404,'Not found.');return json({ok:true})}
 async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return privacyPage(req,env);if(['/style.css','/main.js','/admin.js','/skydance-logo.webp'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}
 export default{async fetch(req,env){let response;try{response=await route(req,env)}catch(err){if(!(err instanceof HttpError))console.error('Request failed:',err.message);response=json({error:err instanceof HttpError?err.message:'Service temporarily unavailable. Please try again.'},err.status||503)}const out=new Response(response.body,response);for(const [k,v] of Object.entries(headers))out.headers.set(k,v);return out}};
