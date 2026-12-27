@@ -18,7 +18,7 @@ async function heroVideo(env){const key=await getSetting(env,'hero_video');retur
 async function mobileHeroVideo(env){const key=await getSetting(env,'hero_video_mobile');return key&&key!=='none'?key:null}
 async function setSetting(env,key,value){return run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,value)}
 
-const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit the contact form, your name, email and message are stored for Skydance to respond. If you request an email copy and email delivery is available, your message and email address will be shared with the email delivery provider to send your copy. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Subscription is optional.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
+const DEFAULT_PRIVACY={title:'Privacy information',body:"## Contact and mailing list\n\nWhen you submit a contact message, your name, email and message are sent to the Skydance email inbox through our email delivery provider, Resend, so we can respond. If you request a copy, the provider also sends it to the email address you enter. New messages are not stored in the website database. Short-lived, pseudonymous rate-limit counters help prevent abuse. If you choose to subscribe, your name, email, consent wording and signup date are stored separately so that Skydance can manage the mailing list. Subscription is optional.\n\n## Your choices\n\nYou can ask Skydance to remove your contact or subscription information by using the [contact form](/#contact). Your information is only accessible to the authorised website administrator.\n\n## Website access\n\nThe administration area is restricted to authorised users. Contact form submissions are checked for spam using Cloudflare Turnstile."};
 async function privacyPolicy(env){
  const saved=await getSetting(env,'privacy_policy');
  if(saved){try{const p=JSON.parse(saved);if(typeof p.title==='string'&&p.title.trim()&&typeof p.body==='string'&&p.body.trim())return {title:p.title,body:p.body}}catch{}}
@@ -149,7 +149,12 @@ async function page(req,env,path){
  return out;
 }
 function turnstileConfigured(env){return Boolean(env.TURNSTILE_SITE_KEY&&env.TURNSTILE_SECRET_KEY)}
-function copyConfigured(env){return Boolean(env.RESEND_API_KEY&&env.RESEND_FROM&&turnstileConfigured(env))}
+// Production defaults for Skydance's verified .com sender and enquiry inbox.
+function contactSender(env){return String(env.RESEND_FROM||'').trim()||'Skydance <hello@skydanceceilidh.com>'}
+function contactRecipient(env){return String(env.CONTACT_TO_EMAIL||'').trim()||'skydanceceilidh@gmail.com'}
+function contactConfigured(env){return Boolean(env.RESEND_API_KEY&&turnstileConfigured(env))}
+function copyConfigured(env){return contactConfigured(env)&&!/@resend\.dev(?:>|$)/i.test(contactSender(env))}
+
 const eventSelect="SELECT e.*,COALESCE(p.value,'') AS poster_key,COALESCE(a.value,'') AS poster_alt,COALESCE(c.value,'') AS poster_credit FROM events e LEFT JOIN settings p ON p.key=('event_poster:'||e.id) LEFT JOIN settings a ON a.key=('media_alt:'||p.value) LEFT JOIN settings c ON c.key=('media_credit:'||p.value)";
 const gallerySelect="SELECT g.*,COALESCE(a.value,'') AS alt_text,COALESCE(c.value,'') AS credit FROM gallery g LEFT JOIN settings a ON a.key=('media_alt:'||g.object_key) LEFT JOIN settings c ON c.key=('media_credit:'||g.object_key) LEFT JOIN json_each(COALESCE((SELECT value FROM settings WHERE key='gallery_order'),'[]')) ranks ON CAST(ranks.value AS INTEGER)=g.id ORDER BY CASE WHEN ranks.key IS NULL THEN 0 ELSE 1 END,CAST(ranks.key AS INTEGER),g.id DESC";
 function mediaMetadata(env,key,alt,credit){
@@ -159,32 +164,73 @@ function mediaMetadataDelete(env,key){return key?[env.DB.prepare('DELETE FROM se
 
 async function content(env){
  const date=today();
- return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,gallerySelect),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
+ return json({turnstileSiteKey:turnstileConfigured(env)?env.TURNSTILE_SITE_KEY:null,contactAvailable:contactConfigured(env),copyAvailable:copyConfigured(env),events:await query(env,eventSelect+' WHERE e.date>=? ORDER BY e.date,e.id',date),pastEvents:await query(env,eventSelect+' WHERE e.date<? ORDER BY e.date DESC,e.id DESC',date),gallery:await query(env,gallerySelect),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)})
 }
-async function sendMessageCopy(env,name,address,message){
- if(!copyConfigured(env))return 'Email copies are not available yet.';
- // Restrict email delivery frequency, while still saving contact enquiries in the inbox.
- const recipient=await first(env,"SELECT COUNT(*) AS count FROM messages WHERE email=? AND received_at>=datetime('now','-1 hour')",address);
- const total=await first(env,"SELECT COUNT(*) AS count FROM messages WHERE received_at>=datetime('now','-1 hour')");
- if(Number(recipient?.count)>3||Number(total?.count)>60)return 'Your message was saved, but the copy limit has been reached. Please try again later.';
- try {
-  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to:[address],subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'}),signal:AbortSignal.timeout(8000)});
-  if(!r.ok)return 'Your message was saved, but the email copy could not be sent.';
-  return 'Your copy has been accepted for email delivery.';
- }catch{return 'Your message was saved, but the email copy could not be sent.'}
+// Use distinct message tags and IDs for enquiries and copies, without logging
+// any email addresses, message content or credentials to Workers logs.
+async function resendEmail(env,payload,kind,reference){
+ const log={event:'skydance_contact_email',kind,reference};
+ try{
+  const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'skydance-'+reference+'-'+kind},body:JSON.stringify({from:contactSender(env),...payload,tags:[{name:'kind',value:kind},{name:'reference',value:reference}]}),signal:AbortSignal.timeout(8000)});
+  const result=await response.json().catch(()=>null);
+  if(!response.ok){
+   const code=typeof result?.name==='string'&&/^[a-z0-9_]{1,80}$/.test(result.name)?result.name:'unknown';
+   console.warn(JSON.stringify({...log,status:'rejected',httpStatus:response.status,code}));
+   return false
+  }
+  if(typeof result?.id!=='string'||!result.id){console.warn(JSON.stringify({...log,status:'missing_provider_id'}));return false}
+  console.log(JSON.stringify({...log,status:'accepted',providerId:result.id}));
+  return true
+ }catch{console.warn(JSON.stringify({...log,status:'provider_unavailable'}));return false}
+}
+async function rateHash(env,value){
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.TURNSTILE_SECRET_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const bytes=new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(value)));
+ return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
+}
+async function reserveRate(env,key,amount,max){
+ const result=await run(env,'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=CAST(settings.value AS INTEGER)+? WHERE CAST(settings.value AS INTEGER)+?<=?',key,String(amount),amount,amount,max);
+ return Boolean(result.meta?.changes)
+}
+async function checkContactRate(req,env,address,copy){
+ const now=Date.now(),hour=Math.floor(now/3600000),day=Math.floor(now/86400000),pad=n=>String(n).padStart(12,'0');
+ const ip=req.headers.get('CF-Connecting-IP')||'unknown';
+ // Keep only short-lived hashed abuse-control counters, not messages or addresses.
+ await run(env,"DELETE FROM settings WHERE (key GLOB 'contact_rate:*' AND key<?) OR (key GLOB 'contact_daily:*' AND key<?)",'contact_rate:'+pad(hour-24),'contact_daily:'+pad(day-2));
+ const addressKey='contact_rate:'+pad(hour)+':'+await rateHash(env,'email:'+address);
+ const ipKey='contact_rate:'+pad(hour)+':'+await rateHash(env,'ip:'+ip);
+ if(!await reserveRate(env,addressKey,1,3)||!await reserveRate(env,ipKey,1,8)||!await reserveRate(env,'contact_daily:'+pad(day),copy?2:1,90))fail(429,'The message limit has been reached. Please try again later.');
 }
 async function contact(req,env,url){
  const b=await body(req,url);if(b.website)return json({message:'Thank you for getting in touch.'});
  const name=field(b.name,'name',120,true),address=email(b.email),message=field(b.message,'message',4000),consent=b.consent===true,copy=b.copy===true;
+ if(address.endsWith('@gmail.co.uk'))fail(400,'Please check your Gmail address. Gmail addresses normally end in @gmail.com.');
  if(copy&&!message)fail(400,'Enter a message to receive an email copy.');
  if(!message&&!consent)fail(400,'Enter a message or select the mailing list checkbox.');
+ if(message&&!contactConfigured(env))fail(503,'Contact email is not available yet. Please try again later.');
  await verifyTurnstile(req,env,url,b,'contact');
- const statements=[];
- if(message)statements.push(env.DB.prepare('INSERT INTO messages(name,email,message) VALUES(?,?,?)').bind(name,address,message));
- if(consent)statements.push(env.DB.prepare('INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING').bind(address,name,consentText));
- await env.DB.batch(statements);
- let result=message&&consent?'Your message has been received, and your mailing list request has been saved.':message?'Thank you — your message has been received.':'Thank you — your mailing list request has been saved.';
- if(copy)result+=' '+await sendMessageCopy(env,name,address,message);
+ let result='';
+ if(message){
+  const recipient=email(contactRecipient(env)),sendCopy=copy&&copyConfigured(env);
+  if(recipient.endsWith('@gmail.co.uk')){console.warn('Skydance contact recipient uses gmail.co.uk; check CONTACT_TO_EMAIL.');fail(503,'Contact email is temporarily unavailable. Please try again later.')}
+  const reference=crypto.randomUUID();
+  await checkContactRate(req,env,address,sendCopy);
+  const sent=await resendEmail(env,{to:[recipient],reply_to:address,subject:'New Skydance website enquiry',text:'Name: '+name+'\nEmail: '+address+'\n\nMessage:\n'+message},'enquiry',reference);
+  if(!sent)fail(502,'We could not confirm that your message was accepted by the email provider. Please try again later. Reference: '+reference);
+  result='Thank you — your message has been accepted for email delivery.';
+  if(copy){
+   if(!sendCopy)result+=' Email copies are not available yet.';
+   else{
+    const copied=await resendEmail(env,{to:[address],subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'},'copy',reference);
+    result+=copied?' Your copy has been accepted for email delivery.':' Your message was accepted, but the email copy could not be sent.'
+   }
+  }
+  result+=' Reference: '+reference;
+ }
+ if(consent){
+  try{await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,consentText);result+=(result?' ':'Thank you — ')+'Your mailing list request has been saved.'}
+  catch(err){if(!message)throw err;result+=' Your mailing list request could not be saved. Please try subscribing separately.'}
+ }
  return json({message:result})
 }
 const IMAGE_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};
@@ -366,7 +412,7 @@ async function admin(req,env,url,path){
  if(path==='/admin')return page(req,env,'/admin.html');
  const route=path.slice('/admin/api/'.length),m=req.method;
  if(route==='privacy'&&m==='GET')return json(await privacyPolicy(env));
- if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,gallerySelect),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),messages:await query(env,'SELECT * FROM messages ORDER BY id DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
+ if(route==='overview'&&m==='GET')return json({events:await query(env,eventSelect+' ORDER BY e.date,e.id'),gallery:await query(env,gallerySelect),subscribers:await query(env,'SELECT * FROM subscribers ORDER BY subscribed_at DESC'),video:await heroVideo(env),mobileVideo:await mobileHeroVideo(env),videoCrop:await heroCrop(env),logoEffect:await heroLogoEffect(env)});
  if(route==='export'&&m==='GET'){const rows=await query(env,'SELECT email,name,subscribed_at,consent FROM subscribers ORDER BY subscribed_at DESC');return new Response(['email,name,subscribed_at,consent',...rows.map(r=>[r.email,r.name,r.subscribed_at,r.consent].map(csvCell).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="skydance-subscribers.csv"','Cache-Control':'no-store'}})}
  if(route==='video-upload/start'&&m==='POST')return beginHeaderUpload(req,env,url);
  if(route==='video-upload/part'&&m==='PUT')return uploadHeaderPart(req,env,url);
@@ -429,6 +475,6 @@ async function admin(req,env,url,path){
  }
  else if((route==='video'||route==='video-mobile')&&m==='DELETE'){const setting=videoSetting(route==='video-mobile'?'mobile':'desktop'),old=await getSetting(env,setting);await setSetting(env,setting,'none');await removeMedia(env,old)}
  else if(route==='subscribers'){if(m==='POST'){if(b.consent!==true)fail(400,'Explicit consent is required.');await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',email(b.email),field(b.name,'name',120,true),consentText+' (added by administrator)')}else if(m==='PUT')await run(env,'UPDATE subscribers SET name=? WHERE email=?',field(b.name,'name',120,true),email(b.email));else await run(env,'DELETE FROM subscribers WHERE email=?',email(b.id))}
- else if(route==='messages'&&m==='DELETE')await run(env,'DELETE FROM messages WHERE id=?',id(b.id));else fail(404,'Not found.');return json({ok:true})}
+ else fail(404,'Not found.');return json({ok:true})}
 async function route(req,env){const u=new URL(req.url),p=u.pathname.replace(/\/+$/,'')||'/';if(p==='/admin'||p.startsWith('/admin/api/'))return admin(req,env,u,p);if(p==='/api/content'&&req.method==='GET')return content(env);if(p==='/api/contact'&&req.method==='POST')return contact(req,env,u);if(p.startsWith('/media/')&&['GET','HEAD'].includes(req.method))return media(req,env,p.slice(7));if(['GET','HEAD'].includes(req.method)){if(p==='/')return page(req,env,'/index.html');if(p==='/privacy')return privacyPage(req,env);if(['/style.css','/main.js','/admin.js','/skydance-logo.webp'].includes(p))return page(req,env,p)}return json({error:'Not found.'},404)}
 export default{async fetch(req,env){let response;try{response=await route(req,env)}catch(err){if(!(err instanceof HttpError))console.error('Request failed:',err.message);response=json({error:err instanceof HttpError?err.message:'Service temporarily unavailable. Please try again.'},err.status||503)}const out=new Response(response.body,response);for(const [k,v] of Object.entries(headers))out.headers.set(k,v);return out}};
