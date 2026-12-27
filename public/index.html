@@ -60,10 +60,10 @@
         <label class="check"><input type="checkbox" name="copy" disabled aria-describedby="copy-note"><span>Email me a copy of my message.</span></label>
         <p id="copy-note" class="fine copy-note">Email copies are not available yet.</p>
         <label class="check"><input type="checkbox" name="consent"><span>Subscribe to the Skydance mailing list for news and event updates.</span></label>
-        <p class="fine">We use your details to respond to your message, send a copy if requested, or send updates if you opt in. <a href="/privacy">Privacy information</a>.</p>
         <div class="trap" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>
         <div id="contact-verification" hidden aria-label="Spam verification"></div>
         <button class="button" type="submit">Submit</button>
+        <p class="fine">We use your details to respond to your message, send a copy if requested, or send updates if you opt in. <a href="/privacy">Privacy information</a>.</p>
         <p id="form-status" class="status" role="status"></p>
       </form>
     </section>
@@ -76,7 +76,7 @@
     </div>
   </footer>
   <dialog id="lightbox" aria-label="Media viewer">
-    <div class="viewer-toolbar"><span id="viewer-count" aria-live="polite"></span><button id="viewer-close" type="button" aria-label="Close media" autofocus>×</button></div>
+    <div class="viewer-toolbar"><button id="viewer-close" type="button" aria-label="Close media" autofocus>×</button></div>
     <div class="viewer-stage"><button id="viewer-prev" class="viewer-arrow" type="button" aria-label="Previous media">‹</button><div class="viewer-media"><img alt="" hidden><video controls playsinline hidden></video></div><button id="viewer-next" class="viewer-arrow" type="button" aria-label="Next media">›</button></div>
     <div class="viewer-details" aria-live="polite"><p id="viewer-caption"></p><p id="viewer-credit" class="media-credit"></p></div>
   </dialog>

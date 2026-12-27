@@ -202,13 +202,13 @@ async function syncSubscriber(env,address,name,edit=false){
  if(existing.ok){
   if(!existing.data||typeof existing.data.unsubscribed!=='boolean')return false;
   if(edit)return (await resendContactRequest(env,'PATCH',path,contactName(name))).ok;
-  return true
+  return existing.data.unsubscribed?'unsubscribed':'subscribed'
  }
  if(existing.status!==404)return false;
  // Create only if genuinely missing. Omit unsubscribed on create so a racing duplicate cannot explicitly reset it.
  const created=await resendContactRequest(env,'POST','',{email:address,...contactName(name)});
- if(created.ok)return true;
- if(created.status===409||created.status===422){const again=await resendContactRequest(env,'GET',path);return again.ok&&typeof again.data?.unsubscribed==='boolean'}
+ if(created.ok)return 'subscribed';
+ if(created.status===409||created.status===422){const again=await resendContactRequest(env,'GET',path);return again.ok&&typeof again.data?.unsubscribed==='boolean'?(again.data.unsubscribed?'unsubscribed':'subscribed'):false}
  return false
 }
 async function unsubscribeSubscriber(env,address){
@@ -245,10 +245,10 @@ async function contact(req,env,url){
  const name=field(b.name,'name',120,true),address=email(b.email),message=field(b.message,'message',4000),consent=b.consent===true,copy=b.copy===true;
  if(address.endsWith('@gmail.co.uk'))fail(400,'Please check your Gmail address. Gmail addresses normally end in @gmail.com.');
  if(copy&&!message)fail(400,'Enter a message to receive an email copy.');
- if(!message&&!consent)fail(400,'Enter a message or select the mailing list checkbox.');
+ if(!message&&!consent)fail(400,'Please enter a message or tick the mailing list checkbox.');
  if(message&&!contactConfigured(env))fail(503,'Contact email is not available yet. Please try again later.');
  await verifyTurnstile(req,env,url,b,'contact');
- let result='';
+ let emailSent=false,subscribed=false;const notices=[];
  if(message){
   const recipient=email(contactRecipient(env)),sendCopy=copy&&copyConfigured(env);
   if(recipient.endsWith('@gmail.co.uk')){console.warn('Skydance contact recipient uses gmail.co.uk; check CONTACT_TO_EMAIL.');fail(503,'Contact email is temporarily unavailable. Please try again later.')}
@@ -256,25 +256,27 @@ async function contact(req,env,url){
   await checkContactRate(req,env,address,sendCopy);
   const sent=await resendEmail(env,{to:[recipient],reply_to:address,subject:'New Skydance website enquiry',text:'Name: '+name+'\nEmail: '+address+'\n\nMessage:\n'+message},'enquiry',reference);
   if(!sent)fail(502,'We could not confirm that your message was accepted by the email provider. Please try again later. Reference: '+reference);
-  result='Thank you — your message has been accepted for email delivery.';
+  emailSent=true;
   if(copy){
-   if(!sendCopy)result+=' Email copies are not available yet.';
+   if(!sendCopy)notices.push('Email copies are unavailable.');
    else{
     const copied=await resendEmail(env,{to:[address],subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'},'copy',reference);
-    result+=copied?' Your copy has been accepted for email delivery.':' Your message was accepted, but the email copy could not be sent.'
+    if(!copied)notices.push('Your copy could not be sent.')
    }
   }
-  result+=' Reference: '+reference;
  }
  if(consent){
   try{
    if(!message)await checkSubscriptionRate(req,env,address);
    await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,consentText);
    const synced=await syncSubscriber(env,address,name);
-   result+=(result?' ':'Thank you — ')+(synced?'Your mailing list request has been received.':'Your mailing list request has been saved, but email provider synchronisation is pending.');
-  }catch(err){if(!message)throw err;result+=' Your mailing list request could not be saved. Please try subscribing separately.'}
+   if(synced==='subscribed')subscribed=true;
+   else if(synced==='unsubscribed')notices.push('Your mailing list request has been received.');
+   else notices.push('Your mailing list request is awaiting sync.');
+  }catch(err){if(!message)throw err;notices.push('Your mailing list request could not be saved.');}
  }
- return json({message:result})
+ const confirmation=emailSent&&subscribed?'Your email has been sent and you are now subscribed to the mailing list.':emailSent?'Your email has been sent.':subscribed?'You have been subscribed to the mailing list.':'';
+ return json({message:[confirmation,...notices].filter(Boolean).join(' ')})
 }
 const IMAGE_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};
 const VIDEO_TYPES={'video/mp4':'mp4','video/webm':'webm'};

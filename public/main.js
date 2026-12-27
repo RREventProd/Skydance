@@ -14,8 +14,7 @@ function renderViewer(){
  if(item.video){player.src=src;player.setAttribute('aria-label',item.alt);player.load()}
  else{image.src=src;image.alt=item.alt}
  $('#viewer-caption').textContent=item.caption;$('#viewer-caption').hidden=!item.caption;
- $('#viewer-credit').textContent=item.credit?(item.video?'Credit: ':'Photo / artwork credit: ')+item.credit:'';$('#viewer-credit').hidden=!item.credit;
- $('#viewer-count').textContent=(viewerIndex+1)+' / '+viewerItems.length;
+ $('#viewer-credit').textContent=item.credit?(item.video?'Video credit: ':'Photo credit: ')+item.credit:'';$('#viewer-credit').hidden=!item.credit;
  $('#viewer-prev').hidden=viewerItems.length<=1;$('#viewer-next').hidden=viewerItems.length<=1;
 }
 function openMedia(items,index,opener){
@@ -27,11 +26,11 @@ function mediaTile(item,index){
  b.type='button';b.setAttribute('aria-label',(item.video?'Open video: ':'Open image: ')+item.alt+(item.credit?', credit: '+item.credit:''));
  preview.src=src+(item.video?'#t=0.1':'');
  if(item.video){preview.muted=true;preview.playsInline=true;preview.preload='metadata';preview.setAttribute('aria-hidden','true')}else{preview.alt=item.alt;preview.loading='lazy'}
- b.append(preview);if(item.video)b.append(el('span','Play video','play-label'));if(item.caption)b.append(el('span',item.caption,'media-caption'));if(item.credit)b.append(el('span',(item.video?'Credit: ':'Photo credit: ')+item.credit,'media-credit'));
+ b.append(preview);if(item.video)b.append(el('span','Play video','play-label'));if(item.caption)b.append(el('span',item.caption,'media-caption'));if(item.credit)b.append(el('span',(item.video?'Video credit: ':'Photo credit: ')+item.credit,'media-credit'));
  b.onclick=()=>openMedia(galleryMedia,index,b);return b
 }
 function eventCard(item,past=false){
- const box=el('article','','event'),date=el('div','','date'),dt=new Date(item.date+'T12:00:00');date.append(el('strong',String(dt.getDate()).padStart(2,'0')),el('span',dt.toLocaleDateString('en-GB',{month:'short',year:'numeric'})));const info=el('div','','event-details');info.append(el('h3',item.title),el('p',[item.venue,item.location,past?null:item.time].filter(Boolean).join(' · ')));if(item.notes)info.append(el('p',item.notes));box.append(date);if(item.poster_key){box.classList.add('has-poster');const poster=el('button','','event-poster'),im=el('img');poster.type='button';im.src='/media/'+item.poster_key;im.alt=item.poster_alt||'Poster for '+item.title;im.loading='lazy';poster.setAttribute('aria-label','View poster: '+im.alt+(item.poster_credit?', credit: '+item.poster_credit:''));poster.append(im);if(item.poster_credit)poster.append(el('span','Credit: '+item.poster_credit,'media-credit'));poster.onclick=()=>openMedia(posterMedia,posterMedia.findIndex(p=>p.key===item.poster_key),poster);box.append(poster)}box.append(info);if(!past&&item.tickets_url){const a=el('a','Tickets','button');a.href=item.tickets_url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}
+ const box=el('article','','event'),date=el('div','','date'),dt=new Date(item.date+'T12:00:00');date.append(el('strong',String(dt.getDate()).padStart(2,'0')),el('span',dt.toLocaleDateString('en-GB',{month:'short',year:'numeric'})));const info=el('div','','event-details');info.append(el('h3',item.title),el('p',[item.venue,item.location,past?null:item.time].filter(Boolean).join(' · ')));if(item.notes)info.append(el('p',item.notes));box.append(date);if(item.poster_key){box.classList.add('has-poster');const poster=el('button','','event-poster'),im=el('img');poster.type='button';im.src='/media/'+item.poster_key;im.alt=item.poster_alt||'Poster for '+item.title;im.loading='lazy';poster.setAttribute('aria-label','View poster: '+im.alt+(item.poster_credit?', credit: '+item.poster_credit:''));poster.append(im);if(item.poster_credit)poster.append(el('span','Photo credit: '+item.poster_credit,'media-credit'));poster.onclick=()=>openMedia(posterMedia,posterMedia.findIndex(p=>p.key===item.poster_key),poster);box.append(poster)}box.append(info);if(!past&&item.tickets_url){const a=el('a','Tickets','button');a.href=item.tickets_url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}
  return box
 }
 function renderEvents(events,pastEvents){
@@ -69,7 +68,7 @@ async function load(){
   const d=await request('/api/content');
   renderEvents(d.events,d.pastEvents||[]);
   applyLogoEffect($('.hero-logo'),d.logoEffect);
-  ga.replaceChildren();if(!d.gallery.length)empty(ga,'Photos and videos coming soon.');galleryMedia=d.gallery.map(galleryItem);galleryMedia.forEach((item,index)=>ga.append(mediaTile(item,index)));copyAvailable=d.copyAvailable===true;updateCopy();prepareVerification(d.turnstileSiteKey);const headerVideo=matchMedia('(max-width: 800px)').matches?(d.mobileVideo||d.video):(d.video||d.mobileVideo);if(headerVideo){const v=$('#hero-video');applyHeaderCrop(v,d.videoCrop);v.src='/media/'+headerVideo;v.addEventListener('loadeddata',()=>v.closest('.hero').classList.add('has-video'),{once:true});v.defaultMuted=true;v.muted=true;v.addEventListener('volumechange',()=>{if(!v.muted)v.muted=true});v.hidden=false;if(matchMedia('(prefers-reduced-motion: reduce)').matches){v.autoplay=false;v.pause()}else v.play().catch(()=>{})}}catch(e){empty(past,'Past events are temporarily unavailable. Please check back later.');$('#past-events-more').hidden=true;empty(ev,'Events are temporarily unavailable. Please check back later.');empty(ga,'Gallery is temporarily unavailable. Please check back later.')}}
+  ga.replaceChildren();if(!d.gallery.length)empty(ga,'Photos and videos coming soon.');galleryMedia=d.gallery.map(galleryItem);galleryMedia.forEach((item,index)=>ga.append(mediaTile(item,index)));contactAvailable=d.contactAvailable===true;copyAvailable=d.copyAvailable===true;updateCopy();prepareVerification(d.turnstileSiteKey);const headerVideo=matchMedia('(max-width: 800px)').matches?(d.mobileVideo||d.video):(d.video||d.mobileVideo);if(headerVideo){const v=$('#hero-video');applyHeaderCrop(v,d.videoCrop);v.src='/media/'+headerVideo;v.addEventListener('loadeddata',()=>v.closest('.hero').classList.add('has-video'),{once:true});v.defaultMuted=true;v.muted=true;v.addEventListener('volumechange',()=>{if(!v.muted)v.muted=true});v.hidden=false;if(matchMedia('(prefers-reduced-motion: reduce)').matches){v.autoplay=false;v.pause()}else v.play().catch(()=>{})}}catch(e){empty(past,'Past events are temporarily unavailable. Please check back later.');$('#past-events-more').hidden=true;empty(ev,'Events are temporarily unavailable. Please check back later.');empty(ga,'Gallery is temporarily unavailable. Please check back later.')}}
 $('#viewer-close').onclick=()=>$('#lightbox').close();
 $('#viewer-prev').onclick=()=>stepMedia(-1);
 $('#viewer-next').onclick=()=>stepMedia(1);
@@ -88,7 +87,7 @@ viewerStage.addEventListener('touchend',event=>{
 viewerStage.addEventListener('touchcancel',()=>{touchStart=null},{passive:true});
 $('#lightbox').addEventListener('close',()=>{const v=$('#lightbox video'),im=$('#lightbox img');v.pause();v.removeAttribute('src');v.load();im.removeAttribute('src');touchStart=null;if(viewerOpener?.isConnected)viewerOpener.focus();viewerOpener=null});
 
-let copyAvailable=false,verificationToken='',verificationWidget=null,verificationState='loading';
+let contactAvailable=false,copyAvailable=false,verificationToken='',verificationWidget=null,verificationState='loading';
 function prepareVerification(sitekey){
  const container=$('#contact-verification');
  if(!sitekey){verificationState='unavailable';return}
@@ -101,7 +100,16 @@ function prepareVerification(sitekey){
  const script=document.createElement('script');script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?onload=skydanceTurnstileReady&render=explicit';script.async=true;script.onerror=()=>{verificationState='unavailable'};document.head.append(script);
 }
 const contactForm=$('#contact-form');
-function updateCopy(){const c=contactForm.elements.copy,hasMessage=contactForm.elements.message.value.trim().length>0;c.disabled=!copyAvailable||!hasMessage;if(c.disabled)c.checked=false;const note=$('#copy-note');note.hidden=copyAvailable&&hasMessage;note.textContent=copyAvailable?'Enter a message to request an email copy.':'Email copies are not available yet.'}
-contactForm.elements.message.addEventListener('input',updateCopy);updateCopy();
+function updateCopy(){const c=contactForm.elements.copy,hasMessage=contactForm.elements.message.value.trim().length>0;c.disabled=!copyAvailable||!hasMessage;if(c.disabled)c.checked=false;const note=$('#copy-note');note.hidden=copyAvailable&&hasMessage;note.textContent=copyAvailable?'Enter a message to request an email copy.':'Email copies are not available yet.';contactForm.querySelector('button[type=submit]').textContent=!hasMessage&&contactForm.elements.consent.checked?'Join mailing list':'Submit'}
+contactForm.elements.message.addEventListener('input',updateCopy);contactForm.elements.consent.addEventListener('change',updateCopy);updateCopy();
+function hasContactAction(form){
+ if(form.elements.message.value.trim()||form.elements.consent.checked)return true;
+ const status=$('#form-status');
+ status.className='status error';
+ status.textContent='Please enter a message or tick the mailing list checkbox.';
+ form.elements.message.focus();
+ return false
+}
+contactForm.querySelector('button[type=submit]').addEventListener('click',event=>{if(!hasContactAction(contactForm))event.preventDefault()});
 $('#year').textContent=new Date().getFullYear();load();
-$('#contact-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=f.querySelector('button'),s=$('#form-status'),data=Object.fromEntries(new FormData(f));data.consent=f.elements.consent.checked;data.copy=f.elements.copy.checked;s.className='status';if(!verificationToken){s.classList.add('error');s.textContent=verificationState==='unavailable'?'Contact verification is unavailable. Please try again later.':'Please complete the security check before submitting.';return}data.turnstile_token=verificationToken;b.disabled=true;try{const result=await request('/api/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});s.textContent=result.message;f.reset();updateCopy()}catch(err){s.classList.add('error');s.textContent=err.message}finally{b.disabled=false;verificationToken='';verificationState='loading';try{if(verificationWidget!==null)window.turnstile.reset(verificationWidget)}catch{verificationState='unavailable'}}});
+$('#contact-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=f.querySelector('button'),s=$('#form-status'),data=Object.fromEntries(new FormData(f));data.consent=f.elements.consent.checked;data.message=(data.message||'').trim();data.copy=Boolean(data.message)&&f.elements.copy.checked;s.className='status';if(!hasContactAction(f))return;if(data.message&&!contactAvailable){s.classList.add('error');s.textContent='Contact email is not available yet. Please try again later.';return}if(!verificationToken){s.classList.add('error');s.textContent=verificationState==='unavailable'?'Contact verification is unavailable. Please try again later.':'Please complete the security check before submitting.';return}data.turnstile_token=verificationToken;b.disabled=true;try{const result=await request('/api/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});s.textContent=result.message;f.reset();updateCopy()}catch(err){s.classList.add('error');s.textContent=err.message}finally{b.disabled=false;verificationToken='';verificationState='loading';try{if(verificationWidget!==null)window.turnstile.reset(verificationWidget)}catch{verificationState='unavailable'}}});
