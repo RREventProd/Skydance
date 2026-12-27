@@ -283,13 +283,17 @@ async function maillistSignup(req,env,url){
  const b=await body(req,url,8000);
  if(b.website)return json({ok:true,message:'You have been subscribed to the mailing list.'});
  if(b.consent!==true)fail(400,'Please agree to join the mailing list.');
- const address=email(b.email),firstName=field(b.first_name,'first name',100),lastName=field(b.last_name,'last name',100),name=[firstName,lastName].filter(Boolean).join(' ');
+ const address=email(b.email);
+ // Accept older cached signup pages as well as the new single-name form.
+ const legacy=b.name===undefined,firstName=legacy?field(b.first_name,'first name',100):'',lastName=legacy?field(b.last_name,'last name',100):'';
+ const name=legacy?[firstName,lastName].filter(Boolean).join(' '):field(b.name,'name',120,true);
+ const names=legacy?{...(firstName?{first_name:firstName}:{}),...(lastName?{last_name:lastName}:{})}:contactName(name);
  if(address.endsWith('@gmail.co.uk'))fail(400,'Please check your Gmail address. Gmail addresses normally end in @gmail.com.');
  await verifyTurnstile(req,env,url,b,'maillist');
  await checkMaillistRate(req,env,address);
  // Keep a consent record even if the provider is temporarily unavailable.
  await run(env,'INSERT INTO subscribers(email,name,consent) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING',address,name,maillistConsent);
- const outcome=await syncSubscriber(env,address,name,false,true,{...(firstName?{first_name:firstName}:{}),...(lastName?{last_name:lastName}:{})});
+ const outcome=await syncSubscriber(env,address,name,false,true,names);
  if(!outcome)return json({ok:true,message:'Your mailing list request is awaiting sync.'});
  if(outcome==='resubscribed')await run(env,'UPDATE subscribers SET name=CASE WHEN ?=\'\' THEN name ELSE ? END,consent=?,subscribed_at=CURRENT_TIMESTAMP WHERE email=?',name,name,maillistConsent+' (renewed consent)',address);
  const existing=outcome==='already_subscribed';

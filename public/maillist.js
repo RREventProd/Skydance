@@ -21,10 +21,10 @@ form.addEventListener('submit',async event=>{
  if(!token){status('Please complete the security check.',true);return}
  busy=true;enabled();status('Signing up…');
  try{
-  const payload={first_name:form.elements.first_name.value,last_name:form.elements.last_name.value,email:form.elements.email.value,website:form.elements.website.value,consent:true,turnstile_token:token};
+  const payload={name:form.elements.name.value,email:form.elements.email.value,website:form.elements.website.value,consent:true,turnstile_token:token};
   const response=await fetch('/api/maillist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),data=await response.json();
   if(!response.ok||!data.ok)throw Error(data.error||'Unable to sign up.');
-  form.reset();status([data.message,data.warning].filter(Boolean).join(' '));form.elements.first_name.focus()
+  form.reset();status([data.message,data.warning].filter(Boolean).join(' '));form.elements.name.focus()
  }catch(err){status(err.message||'Unable to sign up. Please try again.',true)}
  finally{busy=false;resetVerification();enabled()}
 });

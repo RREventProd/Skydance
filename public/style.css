@@ -293,13 +293,12 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 /* Dedicated event signup page, using the same Skydance colours and original logo. */
 .maillist-page { min-height: 100dvh; display: grid; place-items: center; padding: 32px 20px; background: var(--purple-deep) }
 .maillist-main { width: min(100%, 720px); }
-.maillist-logo { display: block; width: min(70%, 340px); aspect-ratio: 1280 / 590; margin: 0 auto 24px; position: relative; overflow: hidden }
+.maillist-logo { display: block; width: min(100%, 578px); aspect-ratio: 1280 / 590; margin: 0 auto 24px; position: relative; overflow: hidden }
 .maillist-logo img { display: block; position: absolute; top: -74.576271%; left: 0; width: 100%; height: auto; max-width: none }
 .maillist-main h1 { margin: 0 0 30px; color: var(--text); font-size: clamp(30px,5vw,50px); font-weight: 750; text-align: center; line-height: 1.1; letter-spacing: -.05em }
 .maillist-main form { display: grid; gap: 19px }
 .maillist-main label { font-size: 17px; gap: 8px }
 .maillist-main input:not([type=checkbox]) { min-height: 58px; padding: 14px 15px; font-size: 19px }
-.maillist-names { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px }
 .maillist-submit { width: 100%; min-height: 60px; font-size: 22px; text-transform: uppercase }
 #maillist-message { text-align: center; font-size: 18px; min-height: 1.5em; overflow-wrap: anywhere }
 #maillist-message:empty { display: block }
@@ -314,7 +313,6 @@ dialog video { display: block; max-width: min(86vw, 940px); max-height: 75vh; wi
 .maillist-table th,.maillist-table td { border-bottom: 1px solid var(--line); padding: 10px 14px 10px 0; white-space: nowrap }
 @media(max-width:550px) {
  .maillist-page { padding: 24px 20px }
- .maillist-names { grid-template-columns: 1fr; gap: 19px }
  .maillist-main h1 { margin-bottom: 25px }
- .maillist-logo { width: min(78%, 280px); margin-bottom: 20px }
+ .maillist-logo { width: min(100%, 476px); margin-bottom: 20px }
 }

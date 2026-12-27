@@ -14,15 +14,12 @@
     <a class="maillist-logo" href="/" aria-label="Skydance home"><img src="/skydance-logo.webp" alt="Skydance — folk, ceilidh, aerial" width="1280" height="1280"></a>
     <h1>Join our mailing list</h1>
     <form id="maillist-form" autocomplete="off">
-      <div class="maillist-names">
-        <label>First name<input name="first_name" maxlength="100" autocomplete="off"></label>
-        <label>Last name<input name="last_name" maxlength="100" autocomplete="off"></label>
-      </div>
+      <label>Full name<input name="name" maxlength="120" required autocomplete="off"></label>
       <label>Email address<input name="email" type="email" maxlength="254" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
       <label class="trap" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label>
-      <p class="fine">By selecting Sign up, you agree to receive emails from Skydance. You can unsubscribe at any time. <a href="/privacy">Privacy information</a>.</p>
       <div id="maillist-verification" aria-label="Spam verification"></div>
       <button class="button maillist-submit" type="submit" disabled>Sign up</button>
+      <p class="fine">By selecting Sign up, you agree to receive emails from Skydance. You can unsubscribe at any time. <a href="/privacy">Privacy information</a>.</p>
       <p id="maillist-message" class="status" role="status" aria-live="polite"></p>
     </form>
   </main>
