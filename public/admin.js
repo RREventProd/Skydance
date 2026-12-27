@@ -6,7 +6,7 @@ function btn(label,fn,danger=false){const b=e('button',label,'subbutton'+(danger
 function record(target,title,detail,actions=[],image){const row=e('div','','record'),body=e('div');body.append(e('strong',title),e('p',detail));if(image){const isVideo=/\.(mp4|webm)$/i.test(image),im=e(isVideo?'video':'img');im.src=image;if(isVideo){im.muted=true;im.playsInline=true;im.preload='metadata'}else im.alt='';row.append(im)}row.append(body);const act=e('div','','actions');act.append(...actions);row.append(act);target.append(row);return row}
 async function run(fn,success){try{await fn();await load();msg(success)}catch(err){msg(err.message,true)}}
 function remove(path,id){if(confirm('Remove this item?'))run(()=>api(path,'DELETE',{id}),'Removed.')}
-function render(){for(const id of ['events-records','gallery-records','subscriber-records','video-record'])$('#'+id).replaceChildren();for(const item of data.events)record($('#events-records'),item.title,[item.date,item.venue,item.location,item.time].filter(Boolean).join(' · '),[btn('Edit',()=>{const f=$('#event-form');for(const k of ['id','title','date','venue','location','time','tickets_url','notes'])f.elements[k].value=item[k];f.elements.poster.value='';f.elements.poster_alt.value=item.poster_alt||'';f.elements.poster_credit.value=item.poster_credit||'';$('#cancel-event').hidden=false;showPoster(item.poster_key);f.scrollIntoView({behavior:'smooth'})}),btn('Delete',()=>remove('events',item.id),true)],item.poster_key?'/media/'+item.poster_key:null);for(const item of data.gallery)galleryRecord(item);$('#resend-contacts-status').textContent=data.resendContactsConfigured?'Resend Contacts key configured.':'Resend Contacts key is not configured. Sign-ups are saved locally.';for(const item of data.subscribers)record($('#subscriber-records'),item.name,item.email+' · '+item.subscribed_at,[btn('Sync to Resend',()=>run(()=>api('subscribers-sync','POST',{email:item.email}),'Resend contact checked; existing unsubscribe preferences kept.')),btn('Edit name',()=>{const name=prompt('Subscriber name',item.name);if(name)run(()=>api('subscribers','PUT',{email:item.email,name}),'Subscriber updated.')}),btn('Remove',()=>{if(confirm('Remove this subscriber and unsubscribe them in Resend?'))run(()=>api('subscribers','DELETE',{id:item.email}),'Subscriber removed and unsubscribed.')},true)]);if(data.video)record($('#video-record'),'Main header video',data.video,[btn('Remove video',()=>remove('video','hero'),true)]);else $('#video-record').append(e('p','No main video uploaded.','fine'));if(data.mobileVideo)record($('#video-record'),'Mobile header video',data.mobileVideo,[btn('Remove mobile video',()=>remove('video-mobile','hero'),true)]);else $('#video-record').append(e('p','No separate mobile video; the main video is used.','fine'));for(const [id,key] of [['events-records','events'],['gallery-records','gallery'],['subscriber-records','subscribers']])if(!data[key].length)$('#'+id).append(e('p','Nothing here yet.','fine'))}
+function render(){for(const id of ['events-records','gallery-records','subscriber-records','video-record'])$('#'+id).replaceChildren();for(const item of data.events)record($('#events-records'),item.title,[item.date,item.venue,item.location,item.time].filter(Boolean).join(' · '),[btn('Edit',()=>{const f=$('#event-form');for(const k of ['id','title','date','venue','location','time','tickets_url','notes'])f.elements[k].value=item[k];f.elements.poster.value='';f.elements.poster_alt.value=item.poster_alt||'';f.elements.poster_credit.value=item.poster_credit||'';$('#cancel-event').hidden=false;showPoster(item.poster_key);f.scrollIntoView({behavior:'smooth'})}),btn('Delete',()=>remove('events',item.id),true)],item.poster_key?'/media/'+item.poster_key:null);for(const item of data.gallery)galleryRecord(item);$('#resend-contacts-status').textContent=data.resendContactsConfigured?'Resend Contacts key configured.':'Resend Contacts key is not configured. Sign-ups are saved locally.';for(const item of data.subscribers)record($('#subscriber-records'),item.name||item.email,item.email+' · '+item.subscribed_at,[btn('Sync to Resend',()=>run(()=>api('subscribers-sync','POST',{email:item.email}),'Resend contact checked; existing unsubscribe preferences kept.')),btn('Edit name',()=>{const name=prompt('Subscriber name',item.name);if(name)run(()=>api('subscribers','PUT',{email:item.email,name}),'Subscriber updated.')}),btn('Remove',()=>{if(confirm('Remove this subscriber and unsubscribe them in Resend?'))run(()=>api('subscribers','DELETE',{id:item.email}),'Subscriber removed and unsubscribed.')},true)]);if(data.video)record($('#video-record'),'Main header video',data.video,[btn('Remove video',()=>remove('video','hero'),true)]);else $('#video-record').append(e('p','No main video uploaded.','fine'));if(data.mobileVideo)record($('#video-record'),'Mobile header video',data.mobileVideo,[btn('Remove mobile video',()=>remove('video-mobile','hero'),true)]);else $('#video-record').append(e('p','No separate mobile video; the main video is used.','fine'));for(const [id,key] of [['events-records','events'],['gallery-records','gallery'],['subscriber-records','subscribers']])if(!data[key].length)$('#'+id).append(e('p','Nothing here yet.','fine'))}
 
 const galleryList=$('#gallery-records'),galleryOrderStatus=$('#gallery-order-status');
 let galleryDrag=null,orderSaving=false,scrollFrame=0;
@@ -171,7 +171,7 @@ privacyForm.onsubmit=async ev=>{
  catch(err){privacyMessage(err.message,true)}
  finally{privacyButton.disabled=false}
 };
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b});updatePreview();if(b.dataset.tab==='privacy-policy')loadPrivacy()});
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(n=>{n.classList.toggle('active',n===b);$('#'+n.dataset.tab).hidden=n!==b});updatePreview();if(b.dataset.tab==='privacy-policy')loadPrivacy();if(b.dataset.tab==='maillist')loadMaillist()});
 function showPoster(key){const p=$('#event-poster-preview');p.hidden=!key;if(key)p.querySelector('img').src='/media/'+key;else p.querySelector('img').removeAttribute('src')}
 function resetEvent(){$('#event-form').reset();$('#event-form').elements.id.value='';$('#cancel-event').hidden=true;showPoster(null)}
 $('#cancel-event').onclick=resetEvent;
@@ -275,3 +275,39 @@ $('#video-form').onsubmit=async ev=>{
  }finally{activeVideoUpload=null;button.disabled=false;cancel.hidden=true;cancel.disabled=false;if(bar.value!==100)bar.hidden=true}
 };
 load().then(()=>msg('Ready to manage your website.')).catch(err=>msg(err.message,true));
+
+async function loadMaillist(){
+ const status=$('#maillist-status');status.textContent='Loading…';status.classList.remove('error');
+ try{
+  const d=await api('maillist');
+  $('#maillist-new').textContent=d.count;$('#maillist-existing').textContent=d.existing;
+  $('#maillist-day').textContent=d.day+' · 5am to 5am UK time';
+  renderMaillistHistory(d.history||[]);status.textContent='';
+ }catch(err){status.textContent=err.message;status.classList.add('error')}
+}
+function renderMaillistHistory(rows){
+ const chart=$('#maillist-chart'),target=$('#maillist-history');chart.replaceChildren();target.replaceChildren();
+ if(!rows.length){chart.textContent='No signup data yet.';return}
+ const ns='http://www.w3.org/2000/svg',w=Math.max(600,rows.length*82+100),h=260,base=205,top=18,left=42,right=w-42;
+ const max=Math.max(1,...rows.map(row=>Math.max(row.new,row.existing))),step=Math.max(1,Math.ceil(max/4)),limit=Math.ceil(max/step)*step;
+ const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('width',w);svg.setAttribute('height',h);svg.setAttribute('role','img');svg.setAttribute('aria-label','New and existing subscribers by day. Values also shown in table.');
+ const node=(tag,attrs,text)=>{const n=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))n.setAttribute(key,value);if(text!==undefined)n.textContent=text;svg.append(n);return n};
+ const x=i=>rows.length===1?w/2:left+i*(right-left)/(rows.length-1),y=value=>base-value/limit*(base-top);
+ for(let v=0;v<=limit;v+=step){node('line',{x1:left,y1:y(v),x2:right,y2:y(v),stroke:'#604f75'});node('text',{x:left-7,y:y(v)+4,fill:'#c6bad6','text-anchor':'end','font-size':12},String(v))}
+ for(const [key,color] of [['new','#ffad70'],['existing','#c9b7ed']]){
+  node('polyline',{points:rows.map((r,i)=>x(i)+','+y(r[key])).join(' '),fill:'none',stroke:color,'stroke-width':2.5});
+  rows.forEach((r,i)=>node('circle',{cx:x(i),cy:y(r[key]),r:4,fill:color}))
+ }
+ rows.forEach((r,i)=>node('text',{x:x(i),y:base+20,fill:'#c6bad6','text-anchor':'middle','font-size':11},r.day.slice(8)+'/'+r.day.slice(5,7)));
+ chart.append(svg,e('p','Orange: new subscriptions · Purple: existing subscribers','fine'));
+ const table=e('table','','maillist-table'),head=table.createTHead().insertRow();
+ for(const label of ['Date','New subscriptions','Existing subscribers','Total']){const th=e('th',label);th.scope='col';head.append(th)}
+ const body=table.createTBody();
+ for(const row of rows){const tr=body.insertRow();for(const value of [row.day,row.new,row.existing,row.new+row.existing])tr.insertCell().textContent=String(value)}
+ target.append(table)
+}
+$('#maillist-refresh').onclick=loadMaillist;
+$('#maillist-reset').onclick=async()=>{
+ if(!confirm("Reset today's counts? Historical statistics will be retained."))return;
+ try{await api('maillist','POST',{});await loadMaillist()}catch(err){const status=$('#maillist-status');status.textContent=err.message;status.classList.add('error')}
+};
