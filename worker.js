@@ -321,7 +321,7 @@ async function contact(req,env,url){
   if(copy){
    if(!sendCopy)notices.push('Email copies are unavailable.');
    else{
-    const copied=await resendEmail(env,{to:[address],subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'},'copy',reference);
+    const copied=await resendEmail(env,{to:[address],reply_to:recipient,subject:'Copy of your Skydance message',text:'Here is a copy of the message you submitted to Skydance.\n\nName: '+name+'\nEmail: '+address+'\n\n'+message+'\n\nIf you did not submit this message, you can disregard this email.'},'copy',reference);
     if(!copied)notices.push('Your copy could not be sent.')
    }
   }
